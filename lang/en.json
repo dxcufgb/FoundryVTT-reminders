@@ -25,7 +25,7 @@
       },
       "ResistanceReminders": {
         "Name": "Legendary resistance reminders",
-        "Hint": "Whisper the GM when a creature fails a saving throw and still has legendary resistance left, with a button to spend one."
+        "Hint": "Remind the GM when a creature fails a saving throw and still has legendary resistance left, with a button to spend one."
       },
       "LairReminders": {
         "Name": "Lair action reminders",
@@ -33,11 +33,11 @@
       },
       "HitReminders": {
         "Name": "When-hit reminders",
-        "Hint": "In dnd5e, whisper the GM when an attack roll hits a creature that has a when-hit trait or reaction (Heated Body, Parry, Rust Metal...), with its effect. Most trigger on melee hits only. Needs the attacker to target the creature so the roll is checked against its AC."
+        "Hint": "In dnd5e, remind the GM when an attack roll hits a creature that has a when-hit trait or reaction (Heated Body, Parry, Rust Metal...), with its effect. Most trigger on melee hits only. Needs the attacker to target the creature so the roll is checked against its AC."
       },
       "DeathReminders": {
         "Name": "Death trigger reminders",
-        "Hint": "Whisper the GM when a creature with a death-triggered feature (Undead Fortitude, Death Burst, Relentless Endurance...) drops to 0 HP, with a button to use it. Works in any system. Waits while the old Death Trigger Alerts module is still on."
+        "Hint": "Post a card when a creature with a death-triggered feature (Undead Fortitude, Death Burst, Relentless Endurance...) drops to 0 HP, with a button to use it. It is whispered to the GM only while Whisper to the GM only is on, like every card. Works in any system. Waits while the old Death Trigger Alerts module is still on."
       },
       "DeathOthers": {
         "Name": "Death triggers of other creatures",
@@ -93,7 +93,7 @@
       },
       "WhisperGM": {
         "Name": "Whisper to the GM only",
-        "Hint": "Whisper reminder cards to the GM. Turn off to post them for everyone (only the GM can press the buttons)."
+        "Hint": "Whisper every reminder card to the GM, death trigger cards included. Turn off to post them for everyone: players then see the creatures, their points and the effects (only the GM can press the buttons). Death Trigger Alerts' cards were always whispered; here this setting decides for them too."
       },
       "DeletePrevious": {
         "Name": "Remove old reminder cards",
@@ -234,10 +234,10 @@
       "Set": "Reminders: the reminder setting of {item} was changed.",
       "NoResistance": "Reminders: {name} has no legendary resistance left.",
       "ResistanceUsed": "Reminders: {name} used a legendary resistance ({value}/{max} left).",
-      "DeathMigrated": "Reminders: moved this world's Death Trigger list into the Reminder list ({added} of your own death triggers added, {removed} you had removed left out).",
+      "DeathMigrated": "Reminders: moved this world's Death Trigger list into the Reminder list ({added} death triggers added, {removed} you had removed left out).",
       "DeathModuleActive": "Reminders: Death Trigger Alerts is part of Reminders now. Its cards stay with the old module until you disable Dxcufgb's Death Trigger Alerts in Manage Modules; then Reminders posts them.",
       "MythicActive": "Reminders: {name}'s mythic trait has triggered; its mythic actions are on the legendary action card for this combat.",
-      "NoCombat": "Reminders: this creature isn't in a combat.",
+      "NoCombat": "Reminders: the combat this card is from is over, or the creature is no longer in it.",
       "NoRecharge": "Reminders: {item} can't roll its recharge in this system version; roll it from the sheet."
     },
     "Item": {
@@ -247,6 +247,8 @@
       "Auto": "Automatic (activation type and the Reminder list)",
       "Never": "Never remind (excluded)",
       "AutoResult": "Automatic gives:",
+      "OldDeathNever": "This item has the old Death Trigger Alerts setting \"never a death trigger\". Automatic keeps it, so the item is no death trigger even if the Reminder list names it.",
+      "ClearOldDeath": "Clear the old setting (Automatic then follows the Reminder list for death triggers too)",
       "Save": "Save"
     },
     "Status": {

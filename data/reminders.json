@@ -4262,7 +4262,7 @@
    "source": "PHB",
    "creatures": [],
    "limit": null,
-   "effect": "Reaction when hit by an attack (or targeted by magic missile): +5 AC until the start of its next turn, including against the triggering attack.",
+   "effect": "Reaction when hit by an attack: +5 AC until the start of its next turn, including against the triggering attack. (It also blocks magic missile, which this reminder doesn't watch for.)",
    "match": "exact",
    "attack": "any",
    "activation": "reaction",

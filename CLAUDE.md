@@ -88,7 +88,8 @@ and no npm dependencies.
   interpolations without it.
 - **Old Death Trigger flag**: items may still carry `flags.dxcufgbs-death-trigger.trigger` (true / false). `kindOf` reads
   it with `getProperty` (never `getFlag`: that scope throws once the old module is disabled); this module's own `kind`
-  flag wins, and saving the item's Reminder dialog removes the old flag.
+  flag wins, and saving the item's Reminder dialog removes the old flag, except an old `false` saved unchanged on
+  Automatic (it stays unless the GM ticks the dialog's clear box).
 - **dnd5e paths**: activities (`system.activities`, 4.x+), the 3.x `system.activation` fallback, `resources.legact`,
   `legres`, `lair`; every lookup must return null/false instead of throwing on other systems. In dnd5e a listed
   legendary/lair name only counts with a matching activation (`systemHasActivations`), so a generic "Bite" is not a
