@@ -17,6 +17,29 @@
  *   - When hit (dnd5e): a whisper when a creature with a "hit" trait (Heated Body, Parry, Rust Metal...)
  *     is hit by an attack, read from the attack roll's chat message (its targets and their AC). Entries
  *     trigger on melee hits, or on any hit with attack: "any".
+ *   - Death triggers: a whisper (with its own sound) when a creature with a "death" feature (Undead
+ *     Fortitude, Death Burst, Relentless Endurance...) drops to 0 HP. HP comes from the HpPath setting or
+ *     the system's primary token attribute, so this works in any system. This used to be the separate
+ *     Death Trigger Alerts module (dxcufgbs-death-trigger): while that module is still on, these cards
+ *     wait, and on the first start its world list is moved into the Reminder list once.
+ *     Death triggers of other creatures come along (setting "Death triggers of other creatures"): the
+ *     killer's (Great Weapon Master), the caster of a mark on it (Hunter's Mark), the companion's owner, and
+ *     creatures in range (Keeper of Souls). Death triggers on a death saving throw (trigger "death_save": Searing
+ *     Vengeance, Durable; with `whose` "allies" / "both" also an ally's, Circle of Mortality) come when a dnd5e death
+ *     save is about to be rolled; a player's roll reaches the active GM over the module socket.
+ *   - Mythic actions (dnd5e activation "mythic"): on the legendary card once the creature's mythic trait has
+ *     triggered in this combat (it came back from 0 HP, or the GM pressed "Mythic trait used" on its 0 HP card).
+ *   - Start / end of turn: one card with the creature's own turn traits (Regeneration, noting fire or acid
+ *     taken since its last turn; Berserk at low HP; the hydra's Multiple Heads at the end of its turn), its
+ *     recharge abilities (ready or not, with a roll button), and the auras of others it starts its turn in (Stench).
+ *   - Bloodied: a card when a creature drops to half HP or less and has a trait for that (list entries, or a
+ *     description such as "while Bloodied").
+ *   - Damage taken (dnd5e): Lightning Absorption, Split... when the damage types match, and Swallow when the
+ *     damage in one turn reaches the entry's threshold.
+ *   - Saving throws (dnd5e): Magic Resistance, Evasion... while the save's roll dialog is open.
+ *   - Spells (dnd5e): Counterspell when an opposing creature in range casts a spell.
+ *   Every kind has its own on/off setting. Legendary / villain / mythic, lair, legendary resistance and death trigger
+ *   cards always go to the GMs; the other cards are whispered to them while "Whisper to the GM only" is on.
  *
  * What counts as a reminder action:
  *   - dnd5e items whose activation is "legendary" or "lair" (setting "Also detect by activation type").
@@ -27,9 +50,12 @@
  *   - Items named "... Villain Action ..." and list entries of kind "villain".
  *   - List entries of kind "hit" (traits like Heated Body): matched by name, no activation needed; the
  *     entry's optional `activation` and `requires` (description text) tell same-named features apart.
+ *   - List entries of kind "death", "turn", "aura", "bloodied", "damage", "save" and "spell": matched by name,
+ *     no activation needed (the optional `activation` / `requires` checks of "hit" entries apply too).
  *   - The item's own setting wins: sheet header button "Reminder" -> Automatic / Legendary / Villain /
- *     Lair / When hit / Never, or item.setFlag("dxcufgbs-reminders", "kind",
- *     "legendary" | "villain" | "lair" | "hit" | "none").
+ *     Lair / Mythic / When hit / Death trigger / Turn / Aura / Bloodied / Damage / Save / Spell / Never,
+ *     or item.setFlag("dxcufgbs-reminders", "kind", <one of KINDS> | "none"). The old Death Trigger Alerts flag
+ *     (flags["dxcufgbs-death-trigger"].trigger true / false) still counts when this one isn't set.
  *
  * API: game.modules.get("dxcufgbs-reminders").api (set on ready)
  *   .findReminders(actor)          -> [{ item, kind, cost, entry }] (cost defaults to 1, entry may be null)
@@ -38,8 +64,16 @@
  *   .legendaryResistance(actor)    -> { value, max } | null (system.resources.legres)
  *   .getList()                     -> this world's Reminder list | null
  *   .isListed(nameOrItem)          -> boolean
+ *   .hpPathFor(actor)              -> the HP path inside actor.system that the death check watches
+ *   .mythicActive(actor, combat?)  -> boolean: its mythic trait triggered in that combat (default: its combat)
+ *   .rechargeInfo(item)            -> { min, ready } | null (dnd5e recharge)
+ *   .findTriggers(actor) / .alert(actor, items?) / .triggerStatus(item) -> Death Trigger Alerts' names (triggerStatus:
+ *                                     { trigger, reason: "always" | "never" | "list" | "none", detail?: entry name })
  *   GM only (players get false / null / nothing):
  *   .remindNow(combat = game.combat) -> Promise<ChatMessage | null>, posts the legendary / villain card now
+ *   .markMythicActive(actor, combat?) -> Promise<boolean>, puts its mythic actions on the legendary card
+ *   .deathAlert(actor, items?)     -> Promise<ChatMessage | null>, posts the death trigger card now
+ *                                     (items: Item[] or findReminders() results; default: its own 0 HP death triggers)
  *   .addToList(itemOrName, kind?)  -> Promise<boolean>
  *   .removeFromList(nameOrItem)    -> Promise<boolean>
  *   .configureItem(item)           -> opens the item's Reminder dialog
@@ -57,16 +91,58 @@ import { crumb, errorCode, registerDebugRecorder } from "./debug-recorder.js";
 const MODULE_ID = "dxcufgbs-reminders";
 const LIST_KEY = "ReminderList";
 const DEFAULT_LIST_PATH = `modules/${MODULE_ID}/data/reminders.json`;
-const KINDS = ["legendary", "villain", "lair", "hit"];
+const KINDS = ["legendary", "villain", "lair", "mythic", "hit", "death", "turn", "aura", "bloodied", "damage", "save", "spell"];
+/**
+ * Kinds that need no activation and only count through their own check: an attack hit, 0 HP, the start or
+ * end of a turn, another creature starting its turn nearby, half HP, damage taken, a saving throw, a spell cast.
+ */
+const PASSIVE_KINDS = ["hit", "death", "turn", "aura", "bloodied", "damage", "save", "spell"];
+/** Kinds whose cards spend legendary points (live cost labels). */
+const POINT_KINDS = ["legendary", "villain", "mythic"];
 const VILLAIN_NAME = /villain\s+action/i;
 /** Card types this module posts (message flag `card`). */
-const CARDS = ["turn", "lair", "resist", "hit"];
+const CARDS = ["turn", "lair", "resist", "hit", "death", "death-save", "turn-traits", "bloodied", "damage", "save", "spell"];
+/** Cards that always go to the GM users only, whatever WhisperGM says: legendary / villain / mythic, lair,
+ *  legendary resistance and death trigger cards. The other cards follow WhisperGM. */
+const GM_ONLY_CARDS = ["turn", "lair", "resist", "death", "death-save"];
 
 /** A value for debug data only if it is one of `allowed`; otherwise `fallback`. Never passes other text on. */
 const fixedValue = (value, allowed, fallback = "other") => allowed.includes(value) ? value : fallback;
 
+/** The old Death Trigger Alerts module, now part of this one (its list and item flags are read once). */
+const DEATH_MODULE_ID = "dxcufgbs-death-trigger";
+const PREV_HP_KEY = "dxrmPrevHp";
+/** Death trigger groups as they appear in the default list's deathTriggers (the Trigger.* strings). */
+const DEATH_TRIGGERS = [
+  "creature_dies_nearby", "you_kill", "marked_target_dies", "ally_or_enemy_zero_hp_nearby",
+  "self_would_drop_to_0", "self_dies", "companion_dies", "death_save"
+];
+/** Death triggers that belong to another creature than the one that dropped (the killer, a caster nearby...). */
+const OTHERS_DEATH_TRIGGERS = ["creature_dies_nearby", "you_kill", "marked_target_dies", "ally_or_enemy_zero_hp_nearby", "companion_dies"];
+
 /** Lair cards already posted, as "combatId:round". */
 const lairDone = new Set();
+/** Actors (by uuid) that already got a death card while at 0 HP. Cleared when their HP goes above 0. */
+const deathAlerted = new Set();
+/** Last attacker of each target (target uuid -> { uuid, at }), from dnd5e attack messages: the likely killer. */
+const lastAttacker = new Map();
+/** Damage taken per actor in the current combat turn (actor uuid -> { key, total }), for Swallow thresholds. */
+const turnDamage = new Map();
+/** Damage types an actor took since the start of its last turn (actor uuid -> Set), for Regeneration. */
+const damageSince = new Map();
+/**
+ * dnd5e damage calculations by their options object (applyDamage passes the same object to calculateDamage and
+ * to the applyDamage hook): options -> Map(actor uuid -> queue of damage types, oldest first). Overlapping
+ * applications to one actor each get their own types back, also with a reused options object; preview
+ * calculations are never applied and are dropped with their options.
+ */
+const lastDamageTypes = new WeakMap();
+/** Calculations kept per options object and actor (damage previews recalculate on every render). */
+const DAMAGE_QUEUE_MAX = 8;
+/** Recent HP changes (actor uuid -> "prev:hp:time"), so updateActor and updateToken don't count one twice. */
+const lastHpChange = new Map();
+/** Recent save reminders (actor uuid + ability -> time): dnd5e may call more than one pre-roll hook. */
+const lastSaveCard = new Map();
 
 /** Errors caught in hook handlers on this client, by area (for the debug recorder). */
 const hookErrors = {};
@@ -112,6 +188,14 @@ Hooks.once("init", () => {
     onChange: () => { listCache = null; }
   });
 
+  // Set once the old Death Trigger Alerts list of this world has been moved into the Reminder list.
+  game.settings.register(MODULE_ID, "DeathMigrated", {
+    scope: "world",
+    config: false,
+    type: Boolean,
+    default: false
+  });
+
   game.settings.registerMenu(MODULE_ID, "ExportList", {
     name: "DXRM.Settings.ExportList.Name",
     label: "DXRM.Settings.ExportList.Label",
@@ -136,17 +220,29 @@ Hooks.once("init", () => {
   reg("ResistanceReminders", { type: Boolean, default: true });
   reg("LairReminders", { type: Boolean, default: true });
   reg("HitReminders", { type: Boolean, default: true });
+  reg("DeathReminders", { type: Boolean, default: true });
+  reg("DeathOthers", { type: Boolean, default: true });
+  reg("MythicReminders", { type: Boolean, default: true });
+  reg("TurnReminders", { type: Boolean, default: true });
+  reg("AuraReminders", { type: Boolean, default: true });
+  reg("RechargeReminders", { type: Boolean, default: true });
+  reg("BloodiedReminders", { type: Boolean, default: true });
+  reg("DamageReminders", { type: Boolean, default: true });
+  reg("SaveReminders", { type: Boolean, default: true });
+  reg("SpellReminders", { type: Boolean, default: true });
+  reg("HpPath", { type: String, default: "" });
   reg("DetectByActivation", { type: Boolean, default: true });
   reg("MergeDefaultList", { type: Boolean, default: true });
   reg("IgnorePlayerOwned", { type: Boolean, default: true });
   reg("WhisperGM", { type: Boolean, default: true });
   reg("DeletePrevious", { type: Boolean, default: true });
-  reg("Sound", { type: String, default: "sounds/notify.wav", filePicker: "audio" });
+  reg("Sound", { type: String, default: `modules/${MODULE_ID}/sounds/reminder-alert.ogg`, filePicker: "audio" });
   reg("Volume", {
     type: Number,
     default: 0.5,
     range: { min: 0, max: 1, step: 0.05 }
   });
+  reg("DeathSound", { type: String, default: "sounds/drums.wav", filePicker: "audio" });
 });
 
 Hooks.once("ready", async () => {
@@ -154,15 +250,24 @@ Hooks.once("ready", async () => {
   if (mod) {
     mod.api = {
       findReminders, remindNow, legendaryPoints, legendaryResistance, kindOf, configureItem,
-      getList, isListed, addToList, removeFromList, exportList, importList: importListFlow, resetList
+      getList, isListed, addToList, removeFromList, exportList, importList: importListFlow, resetList,
+      deathAlert, hpPathFor, mythicActive: (actor, combat = combatOf(actor)) => mythicActive(combat, actor),
+      markMythicActive, rechargeInfo,
+      // Names from Dxcufgb's Death Trigger Alerts, so its macros keep working.
+      findTriggers: actor => findReminders(actor).filter(r => r.kind === "death").map(r => r.item),
+      alert: deathAlert,
+      triggerStatus
     };
   }
   try {
     await ensureList();
+    await migrateDeathList();
   } catch (err) {
     noteError("ensureList", err);
     console.error(`${MODULE_ID} | ensureList`, err);
   }
+  if (isResponsibleGM() && deathModuleActive()) ui.notifications.warn(t("Notify.DeathModuleActive"), { permanent: true });
+  game.socket?.on(SOCKET, onSocket);
   registerDebugRecorder(debugSnapshot);
 });
 
@@ -200,7 +305,7 @@ function debugSnapshot() {
   let combatInfo = null;
   if (combat) {
     const eligible = eligibleCombatants(combat);
-    const reminders = { legendary: 0, villain: 0, lair: 0, hit: 0 };
+    const reminders = Object.fromEntries(KINDS.map(kind => [kind, 0]));
     let withLegendaryPool = 0;
     let withResistance = 0;
     let withLair = 0;
@@ -249,6 +354,7 @@ function debugSnapshot() {
     combat: combatInfo,
     combats: game.combats?.size ?? 0,
     cardsInChat: cards,
+    socket: { ...socketStats },
     hookErrors: { ...hookErrors }
   };
 }
@@ -276,9 +382,23 @@ function isResponsibleGM() {
   return game.user.isGM && (game.users.activeGM?.isSelf ?? true);
 }
 
-function whisperTargets() {
-  return setting("WhisperGM") ? game.users.filter(u => u.isGM).map(u => u.id) : [];
+/** Every GM user (the recipients of the GM-only cards). */
+function gmTargets() {
+  return game.users.filter(u => u.isGM).map(u => u.id);
 }
+
+/** The GM users while WhisperGM is on; nobody (a public card) while it is off. */
+function whisperTargets() {
+  return setting("WhisperGM") ? gmTargets() : [];
+}
+
+/** Who a card of this type is whispered to: GM_ONLY_CARDS always to the GMs, the others by WhisperGM. */
+function cardTargets(card) {
+  return GM_ONLY_CARDS.includes(card) ? gmTargets() : whisperTargets();
+}
+
+/** Is a card of this type whispered (for the debug recorder)? */
+const cardWhispered = card => GM_ONLY_CARDS.includes(card) || !!setting("WhisperGM");
 
 /** { value, max } of a resource pool, or null when the system has none. */
 function pool(actor, key) {
@@ -414,8 +534,11 @@ function mergeDefaults(current, defaults) {
   const hadKnown = Array.isArray(data.knownDefaults);
   const known = new Set(hadKnown ? data.knownDefaults : data.features.map(f => f?.id).filter(Boolean));
   const ids = new Set(data.features.map(f => f?.id).filter(Boolean));
-  const sameEntry = entry => data.features.some(f =>
-    normalizeName(f?.name) === normalizeName(entry.name) && (f?.kind ?? "legendary") === (entry.kind ?? "legendary"));
+  // Bundled entries count by id only (same-named variants such as the Tarrasque's Swallow stay apart);
+  // the name check is for the GM's own entries (ids the default list doesn't have).
+  const defaultIds = new Set((defaults?.features ?? []).map(f => f?.id).filter(Boolean));
+  const sameEntry = entry => data.features.some(f => !defaultIds.has(f?.id)
+    && normalizeName(f?.name) === normalizeName(entry.name) && (f?.kind ?? "legendary") === (entry.kind ?? "legendary"));
 
   const added = [];
   for (const entry of defaults?.features ?? []) {
@@ -472,6 +595,160 @@ async function ensureList() {
   if (added.length) {
     ui.notifications.info(t("Notify.ListMerged", { count: added.length, names: added.map(e => e.name).join(", ") }));
   }
+}
+
+/** Is the old Death Trigger Alerts module still on? It posts its own death cards, so ours wait. */
+function deathModuleActive() {
+  return !!game.modules.get(DEATH_MODULE_ID)?.active;
+}
+
+/** A world setting stored by another (possibly disabled) module, parsed, or null. */
+function storedWorldSetting(key) {
+  try {
+    const doc = game.settings.storage.get("world")?.getSetting?.(key);
+    if (!doc) return null;
+    let value = doc.value;
+    if (typeof value === "string") {
+      try { value = JSON.parse(value); } catch { return null; }
+    }
+    return value && typeof value === "object" ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Once per world: move the old Death Trigger Alerts list into the Reminder list. The GM's own entries
+ * come over as death triggers, and default death triggers the GM had removed there are removed here too
+ * (they are already in knownDefaults, so they don't come back). Item flags of the old module are read
+ * directly by kindOf, so they need no migration.
+ */
+/**
+ * Death Trigger Alerts' settings that the GM changed in this world, copied once to the matching Reminders
+ * settings (only where Reminders still has its default, so nothing set here is overwritten).
+ */
+async function migrateDeathSettings() {
+  const pairs = [["HpPath", "HpPath"], ["IgnorePlayerOwned", "IgnorePlayerOwned"], ["Sound", "DeathSound"], ["Volume", "Volume"]];
+  let moved = 0;
+  for (const [from, to] of pairs) {
+    const value = storedWorldValue(`${DEATH_MODULE_ID}.${from}`);
+    if (value === undefined) continue;
+    const config = game.settings.settings.get(`${MODULE_ID}.${to}`);
+    if (!config || storedWorldValue(`${MODULE_ID}.${to}`) !== undefined) continue;
+    if (typeof value !== typeof config.default) continue;
+    await game.settings.set(MODULE_ID, to, value);
+    moved++;
+  }
+  crumb("death.settings", { moved });
+}
+
+/** A stored world setting's raw value, or undefined when it was never saved. */
+function storedWorldValue(key) {
+  try {
+    const doc = game.settings.storage.get("world")?.getSetting?.(key);
+    if (!doc) return undefined;
+    let value = doc.value;
+    if (typeof value === "string") {
+      try { value = JSON.parse(value); } catch { /* plain text */ }
+    }
+    return value ?? undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Worlds that used Death Trigger Alerts before it had a list (< 1.2.0) only have its "Keywords" setting
+ * (comma separated feature names). They come over as "contains" death triggers, like that module did.
+ */
+function legacyDeathKeywords() {
+  const raw = storedWorldValue(`${DEATH_MODULE_ID}.Keywords`);
+  const names = String(raw ?? "").split(",").map(s => s.trim()).filter(Boolean);
+  if (!names.length) return null;
+  // legacy: there was no list, so no default death trigger counts as removed by the GM.
+  return { legacy: true, version: 1, features: names.map(name => ({ id: `keyword-${name.slugify?.({ strict: true }) || foundry.utils.randomID(8)}`, name, match: "contains" })) };
+}
+
+async function migrateDeathList() {
+  if (!isResponsibleGM() || setting("DeathMigrated")) return;
+  const current = getList();
+  if (!current) return; // no list yet (the default list failed to load): try again on the next start
+
+  await migrateDeathSettings();
+  const old = storedWorldSetting(`${DEATH_MODULE_ID}.TriggerList`)
+    ?? legacyDeathKeywords();
+  if (Array.isArray(old?.features)) {
+    const defaults = await loadDefaultList();
+    if (!defaults) return;
+    // Read the list again after the awaits above, so a change made meanwhile isn't saved over.
+    // From here to saveList nothing awaits.
+    const latest = getList();
+    if (!latest) return;
+    const data = foundry.utils.deepClone(latest);
+    // knownDefaults as mergeDefaults reads it: a list without one counts its own ids as offered.
+    const hadKnown = Array.isArray(data.knownDefaults);
+    const knownDefaults = new Set(hadKnown ? data.knownDefaults : data.features.map(f => f?.id).filter(Boolean));
+    const knownBefore = knownDefaults.size;
+    const oldIds = new Set(old.features.map(f => f?.id).filter(Boolean));
+    const oldVersion = Number.isInteger(Number(old.version)) && Number(old.version) > 0 ? Number(old.version) : 1;
+    const defaultDeath = defaults.features.filter(f => f?.kind === "death" && String(f.id ?? "").startsWith("death-"));
+    const oldIdOf = entry => entry.id.slice("death-".length);
+    const defaultOldIds = new Set(defaultDeath.map(oldIdOf));
+
+    // Default death triggers that the old list had been offered but no longer has: the GM removed them.
+    const removed = new Set(old.legacy ? [] : defaultDeath
+      .filter(f => !oldIds.has(oldIdOf(f)) && (Number(f.deathListVersion) || 1) <= oldVersion)
+      .map(f => f.id));
+    const before = data.features.length;
+    data.features = data.features.filter(f => !removed.has(f?.id));
+    const removedCount = before - data.features.length;
+
+    // A death entry with this name covers the old one, unless only "exact" covers a "contains" keyword.
+    // For a bundled default (bundled = true) only its id and the GM's own entries count, like in mergeDefaults:
+    // the other edition's same-named default (Searing Vengeance 2014 / 2024) doesn't cover it.
+    const defaultIds = new Set(defaults.features.map(f => f?.id).filter(Boolean));
+    const covered = (id, entry, bundled = false) => data.features.some(f => f?.id === id
+      || (f?.kind === "death" && !(bundled && defaultIds.has(f?.id))
+        && normalizeName(f?.name) === normalizeName(entry.name)
+        && (f?.match === "contains" || entry.match !== "contains")));
+
+    // Everything else in the old list (added from items, imported) comes over as a death trigger.
+    const added = [];
+    for (const entry of old.features) {
+      if (!entry || typeof entry !== "object" || typeof entry.name !== "string" || !entry.name.trim()) continue;
+      if (entry.id && defaultOldIds.has(entry.id)) {
+        // A default death trigger the old list kept: normally merged by ensureList already. With
+        // "Add new actions from the default list" off it never was, so bring that default entry over
+        // (unless this list was offered it and the GM removed it).
+        const def = defaultDeath.find(f => oldIdOf(f) === entry.id);
+        if (!def || knownDefaults.has(def.id) || covered(def.id, def, true)) continue;
+        data.features.push(foundry.utils.deepClone(def));
+        knownDefaults.add(def.id);
+        added.push(def.name);
+        continue;
+      }
+      const id = `death-${entry.id ?? foundry.utils.randomID(8)}`;
+      if (covered(id, entry)) continue;
+      const copy = foundry.utils.deepClone(entry);
+      copy.featureType = copy.type ?? null;
+      delete copy.type;
+      delete copy.listVersion;
+      Object.assign(copy, { id, kind: "death", cost: null, creatures: copy.owner ? [copy.owner] : [] });
+      data.features.push(copy);
+      added.push(copy.name);
+    }
+
+    // Defaults the GM had removed in the old list stay removed when new defaults are merged later.
+    for (const id of removed) knownDefaults.add(id);
+    data.knownDefaults = [...knownDefaults];
+    const knownChanged = !hadKnown || knownDefaults.size !== knownBefore;
+
+    if (removedCount || added.length || knownChanged) await saveList(data);
+    if (removedCount || added.length) {
+      ui.notifications.info(t("Notify.DeathMigrated", { added: added.length, removed: removedCount }));
+    }
+  }
+  await game.settings.set(MODULE_ID, "DeathMigrated", true);
 }
 
 async function addToList(item, kind) {
@@ -637,19 +914,19 @@ function systemHasActivations(item) {
 }
 
 /**
- * The legendary / lair activation of an item and its cost, from dnd5e data.
- * @returns {{kind: "legendary"|"lair", cost: number|null}|null}
+ * The legendary / lair / mythic activation of an item and its cost, from dnd5e data.
+ * @returns {{kind: "legendary"|"lair"|"mythic", cost: number|null}|null}
  */
 function activationKind(item) {
   for (const act of activitiesOf(item)) {
     const type = act?.activation?.type;
-    if (type === "legendary" || type === "lair") {
+    if (type === "legendary" || type === "lair" || type === "mythic") {
       const cost = Number(act.activation.value);
       return { kind: type, cost: Number.isFinite(cost) && cost > 0 ? cost : null };
     }
   }
   const legacy = item?.system?.activation; // dnd5e 3.x
-  if (legacy?.type === "legendary" || legacy?.type === "lair") {
+  if (legacy?.type === "legendary" || legacy?.type === "lair" || legacy?.type === "mythic") {
     const cost = Number(legacy.cost);
     return { kind: legacy.type, cost: Number.isFinite(cost) && cost > 0 ? cost : null };
   }
@@ -688,29 +965,40 @@ function hitTriggers(option, melee) {
 }
 
 /** Best list entry for this item: one that names the creature first. */
-function bestEntry(entries, actor) {
+function bestEntry(entries, actor, item = null) {
   if (!entries.length) return null;
   const who = normalizeName(actor?.name);
-  return entries.find(e => (e.creatures ?? []).some(c => normalizeName(c) === who)) ?? entries[0];
+  const text = item && entries.length > 1 ? descriptionText(item) : null;
+  return entries.find(e => (e.creatures ?? []).some(c => normalizeName(c) === who))
+    // Then one whose `requires` text the description really has (the 2024 Searing Vengeance over the 2014 one).
+    ?? (text !== null ? entries.find(e => e.requires && text.includes(normalizeName(e.requires))) : null)
+    ?? entries[0];
 }
 
 /**
  * What kind of reminder action is this item, and why?
  * @returns {{kind: string|null, reason: string, entry?: object, cost?: number|null}}
- *   reason: "flag" | "never" | "villain" | "activation" | "list" | "none"
+ *   reason: "flag" | "never" | "villain" | "activation" | "list" | "text" | "none"
  */
 function kindOf(item) {
   const flag = item?.getFlag?.(MODULE_ID, "kind");
   const act = activationKind(item);
   const entries = findEntries(item?.name);
-  // "hit" entries only count through the hit check below, never as a legendary / lair fallback.
-  const entry = bestEntry(entries.filter(e => e.kind !== "hit"), item?.actor);
+  const entriesOf = kind => entries.filter(e => e.kind === kind);
+  // "hit" and "death" entries only count through their own checks below, never as a legendary / lair fallback.
+  const entry = bestEntry(entries.filter(e => !PASSIVE_KINDS.includes(e.kind)), item?.actor, item);
 
   if (flag === "none") return { kind: null, reason: "never" };
-  if (flag === "hit") {
-    return { kind: "hit", reason: "flag", entry: bestEntry(entries.filter(e => e.kind === "hit"), item?.actor), cost: null };
+  if (PASSIVE_KINDS.includes(flag)) {
+    return { kind: flag, reason: "flag", entry: bestEntry(entriesOf(flag), item?.actor, item), cost: null };
   }
   if (KINDS.includes(flag)) return { kind: flag, reason: "flag", entry, cost: act?.cost ?? entry?.cost ?? null };
+
+  // The old Death Trigger Alerts item setting: true = always a death trigger, false = never one.
+  const oldDeath = oldDeathFlag(item);
+  if (oldDeath === true) {
+    return { kind: "death", reason: "flag", entry: bestEntry(entriesOf("death"), item?.actor, item), cost: null };
+  }
 
   const villainEntry = entries.find(e => e.kind === "villain");
   if (VILLAIN_NAME.test(item?.name ?? "") || villainEntry) {
@@ -721,7 +1009,21 @@ function kindOf(item) {
   // checks. A legendary or lair activation wins (the 2014 Mummy Lord's legendary Whirlwind of Sand).
   const hitEntries = entries.filter(e => e.kind === "hit" && hitEntryApplies(e, item));
   if (hitEntries.length && !act) {
-    return { kind: "hit", reason: "list", entry: bestEntry(hitEntries, item?.actor), cost: null };
+    return { kind: "hit", reason: "list", entry: bestEntry(hitEntries, item?.actor, item), cost: null };
+  }
+
+  // Death triggers (Undead Fortitude, Death Burst) need no activation either; checked at 0 HP.
+  const deathEntries = entriesOf("death").filter(e => hitEntryApplies(e, item));
+  if (deathEntries.length && !act && oldDeath !== false) {
+    return { kind: "death", reason: "list", entry: bestEntry(deathEntries, item?.actor, item), cost: null };
+  }
+
+  // The other traits that need no activation (Regeneration, Stench, Lightning Absorption, Magic Resistance...).
+  if (!act) {
+    for (const kind of ["turn", "aura", "damage", "save", "spell", "bloodied"]) {
+      const found = entriesOf(kind).filter(e => hitEntryApplies(e, item));
+      if (found.length) return { kind, reason: "list", entry: bestEntry(found, item?.actor, item), cost: null };
+    }
   }
 
   if (act && setting("DetectByActivation")) {
@@ -737,7 +1039,23 @@ function kindOf(item) {
     }
     return { kind: entry.kind ?? "legendary", reason: "list", entry, cost: entry.cost ?? null };
   }
+  // 2024 stat blocks: traits that change while the creature is Bloodied, found by their description.
+  if (!act && mentionsOwnBloodied(item)) return { kind: "bloodied", reason: "text", entry: null, cost: null };
   return { kind: null, reason: "none" };
+}
+
+/** "While Bloodied, the dragon...", "when it is first Bloodied": about the creature itself, not its target. */
+const OWN_BLOODIED = /\bwhile (?:it is |it's )?bloodied\b|\b(?:while|when|if|once|after) (?:it|the (?!target\b|creature\b)[a-z' -]{1,40}?) (?:is|becomes|first becomes|is first) bloodied\b|\bfirst (?:becomes|is) bloodied\b/;
+
+function mentionsOwnBloodied(item) {
+  const text = descriptionText(item);
+  return !!text && OWN_BLOODIED.test(text);
+}
+
+/** The old Death Trigger Alerts flag on an item (read without getFlag: that module may be disabled). */
+function oldDeathFlag(item) {
+  const value = getProp(item ?? {}, `flags.${DEATH_MODULE_ID}.trigger`);
+  return typeof value === "boolean" ? value : undefined;
 }
 
 /** All reminder actions on an actor. */
@@ -789,10 +1107,43 @@ Hooks.on("dnd5e.postUseActivity", activity => {
 });
 
 /* -------------------------------------------- */
+/*  Mythic actions: after the mythic trait      */
+/* -------------------------------------------- */
+
+const MYTHIC_FLAG = "mythicActive";
+const actorKey = actor => String(actor?.uuid ?? "").replace(/\./g, "_");
+
+/** Has this creature's mythic trait triggered in this combat (so its mythic actions are on the turn card)? */
+function mythicActive(combat, actor) {
+  if (!combat || !actor) return false;
+  return !!(combat.getFlag(MODULE_ID, MYTHIC_FLAG) ?? {})[actorKey(actor)];
+}
+
+async function markMythicActive(actor, combat = game.combat) {
+  if (!combat || !actor || !game.user.isGM || mythicActive(combat, actor)) return false;
+  await combat.setFlag(MODULE_ID, MYTHIC_FLAG, { [actorKey(actor)]: true });
+  return true;
+}
+
+/** The combat this actor fights in, or the active one. */
+function combatOf(actor) {
+  return game.combats?.find(c => c.started && c.combatants.some(cb => cb.actor?.uuid === actor?.uuid)) ?? game.combat ?? null;
+}
+
+/** Items that look like the creature's mythic trait (the one that brings its mythic actions). */
+function mythicTraitItems(actor) {
+  return (actor?.items?.contents ?? [...(actor?.items ?? [])]).filter(i => {
+    if (activationKind(i)?.kind === "mythic") return false;
+    return /mythic/i.test(i.name ?? "") || !!descriptionText(i)?.includes("mythic trait");
+  });
+}
+
+/* -------------------------------------------- */
 /*  Context menus: Add / Remove                 */
 /* -------------------------------------------- */
 
 const MENU_ADD = "DXRM.Context.Add";
+const MENU_ADD_DEATH = "DXRM.Context.AddDeath";
 const MENU_REMOVE = "DXRM.Context.Remove";
 
 const elementOf = li => (li?.dataset ? li : li?.[0]) ?? null;
@@ -818,6 +1169,20 @@ function listMenuOptions(resolve) {
         if (!tg) return;
         const item = await tg.get?.().catch?.(() => null) ?? null;
         await addToList(item ?? tg.name);
+      }
+    },
+    {
+      name: MENU_ADD_DEATH,
+      icon: '<i class="fa-solid fa-skull"></i>',
+      condition: li => {
+        const tg = game.user.isGM && target(li);
+        return !!tg?.name && !isListed(tg.name);
+      },
+      callback: async li => {
+        const tg = target(li);
+        if (!tg) return;
+        const item = await tg.get?.().catch?.(() => null) ?? null;
+        await addToList(item ?? tg.name, "death");
       }
     },
     {
@@ -887,14 +1252,15 @@ function statusText(status) {
 async function configureItem(item) {
   if (!game.user.isGM || !item) return;
   const flag = item.getFlag(MODULE_ID, "kind");
-  const current = flag === "none" ? "never" : KINDS.includes(flag) ? flag : "auto";
+  const oldDeath = oldDeathFlag(item);
+  const current = flag === "none" ? "never" : KINDS.includes(flag) ? flag : oldDeath === true ? "death" : "auto";
 
   // What would happen without the item's own setting?
   const auto = kindOf({ name: item.name, actor: item.actor, system: item.system, getFlag: () => undefined });
   const opt = (value, label) =>
     `<option value="${value}" ${value === current ? "selected" : ""}>${label}</option>`;
 
-  const mode = await DialogV2().wait({
+  const choice = await DialogV2().wait({
     window: { title: t("Item.Title"), icon: "fa-solid fa-crown" },
     content: `
       <div class="dxrm-config">
@@ -905,12 +1271,16 @@ async function configureItem(item) {
             ${opt("auto", t("Item.Auto"))}
             ${opt("legendary", t("Kind.legendary"))}
             ${opt("villain", t("Kind.villain"))}
-            ${opt("lair", t("Kind.lair"))}
-            ${opt("hit", t("Kind.hit"))}
+            ${KINDS.filter(k => k !== "legendary" && k !== "villain").map(k => opt(k, t(`Kind.${k}`))).join("")}
             ${opt("never", t("Item.Never"))}
           </select>
         </div>
         <p class="hint">${t("Item.AutoResult")} ${statusText(auto)}</p>
+        ${oldDeath === false && current === "auto" ? `
+        <p class="hint">${t("Item.OldDeathNever")}</p>
+        <div class="form-group">
+          <label><input type="checkbox" name="clearOldDeath"> ${t("Item.ClearOldDeath")}</label>
+        </div>` : ""}
       </div>`,
     rejectClose: false,
     buttons: [
@@ -919,16 +1289,27 @@ async function configureItem(item) {
         label: t("Item.Save"),
         icon: "fa-solid fa-check",
         default: true,
-        callback: (event, button) => button.form.elements.mode.value
+        callback: (event, button) => ({
+          mode: button.form.elements.mode.value,
+          clearOldDeath: !!button.form.elements.clearOldDeath?.checked
+        })
       },
       { action: "cancel", label: game.i18n.localize("Cancel"), icon: "fa-solid fa-xmark" }
     ]
   });
-  if (!mode || mode === "cancel" || mode === current) return;
+  if (!choice || typeof choice !== "object") return;
+  const { mode, clearOldDeath } = choice;
+  // Automatic kept on an item with the old "never a death trigger" setting keeps that setting, unless cleared.
+  const keepOldDeath = oldDeath === false && mode === "auto" && !clearOldDeath;
+  if (!mode || (mode === current && (oldDeath === undefined || keepOldDeath))) return;
   crumb("item.configure", { from: current, to: mode, auto: auto.kind ? fixedValue(auto.kind, KINDS) : "none" });
 
-  if (mode === "auto") await item.unsetFlag(MODULE_ID, "kind");
-  else await item.setFlag(MODULE_ID, "kind", mode === "never" ? "none" : mode);
+  // Saving replaces the old Death Trigger Alerts setting of the item, if it has one.
+  const update = mode === "auto"
+    ? { [`flags.${MODULE_ID}.-=kind`]: null }
+    : { [`flags.${MODULE_ID}.kind`]: mode === "never" ? "none" : mode };
+  if (oldDeath !== undefined && !keepOldDeath) update[`flags.${DEATH_MODULE_ID}.-=trigger`] = null;
+  await item.update(update);
   ui.notifications.info(t("Notify.Set", { item: item.name }));
 }
 
@@ -1019,7 +1400,16 @@ function onTurnChange(combat, prior, current) {
 
   if (setting("LairReminders")) checkLair(combat, prior, current, priorCombatant, currentCombatant);
 
-  if (!setting("LegendaryReminders") && !setting("VillainReminders")) return;
+  // Always runs: with the three settings off it only clears the damage windows (damageSince).
+  try {
+    checkTurnTraits(combat, priorCombatant, currentCombatant,
+      current.round !== prior.round || priorCombatant !== currentCombatant);
+  } catch (err) {
+    noteError("turnTraits", err);
+    console.error(`${MODULE_ID} | turn traits`, err);
+  }
+
+  if (!setting("LegendaryReminders") && !setting("VillainReminders") && !setting("MythicReminders")) return;
   if (!priorCombatant) {
     crumb("turn.change", { result: "noPrior", round: current.round });
     return;
@@ -1041,6 +1431,7 @@ function gatherTurnOptions(combat, priorCombatant = null) {
   const groups = [];
   const wantLegendary = setting("LegendaryReminders");
   const wantVillain = setting("VillainReminders");
+  const wantMythic = setting("MythicReminders");
 
   for (const combatant of eligibleCombatants(combat)) {
     if (priorCombatant && combatant.actor === priorCombatant.actor) continue;
@@ -1049,6 +1440,7 @@ function gatherTurnOptions(combat, priorCombatant = null) {
     const options = findReminders(actor).filter(r => {
       if (r.kind === "legendary") return wantLegendary;
       if (r.kind === "villain") return wantVillain && !villainUsed(combat, r.item);
+      if (r.kind === "mythic") return wantMythic && mythicActive(combat, actor);
       return false;
     });
     if (!options.length) continue;
@@ -1066,7 +1458,7 @@ async function postTurnCard(combat, priorCombatant) {
     card: "turn", groups: groups.length, posted: groups.length > 0,
     legendary: groups.reduce((n, g) => n + g.options.filter(o => o.kind === "legendary").length, 0),
     villain: groups.reduce((n, g) => n + g.options.filter(o => o.kind === "villain").length, 0),
-    whispered: setting("WhisperGM")
+    whispered: cardWhispered("turn")
   });
   if (!groups.length) return null;
   await deletePrevious(combat, "turn");
@@ -1082,7 +1474,7 @@ async function postTurnCard(combat, priorCombatant) {
   return ChatMessage.implementation.create({
     content,
     speaker: { alias: t("Chat.Speaker") },
-    whisper: whisperTargets(),
+    whisper: cardTargets("turn"),
     flags: {
       [MODULE_ID]: {
         card: "turn",
@@ -1129,21 +1521,47 @@ function renderGroup({ actor, points, options }) {
 
 function costText(option) {
   if (option.kind === "hit") return t(option.entry?.attack === "any" ? "Chat.OnHit" : "Chat.OnMeleeHit");
-  const base = t("Chat.Cost", { cost: option.cost });
+  if (option.kind === "death") {
+    const trigger = option.entry?.trigger;
+    return DEATH_TRIGGERS.includes(trigger) ? t(`Trigger.${trigger}`) : t("Chat.OnDeath");
+  }
+  // List fields can come from an imported file: numbers only as numbers, text escaped.
+  const e = option.entry ?? {};
+  const range = Number(e.rangeFt);
+  const threshold = Number(e.threshold);
+  switch (option.kind) {
+    case "turn": return t(e.phase === "end" ? "Chat.AtTurnEnd" : "Chat.AtTurnStart");
+    case "aura": return range > 0 ? t("Chat.AuraRange", { range }) : t("Chat.Aura");
+    case "bloodied": return t("Chat.WhileBloodied");
+    case "damage":
+      if (threshold > 0) return t("Chat.DamageThreshold", { threshold });
+      return Array.isArray(e.damageTypes) && e.damageTypes.length
+        ? t("Chat.DamageTypes", { types: escapeHTML(e.damageTypes.map(damageLabel).join(", ")) }) : t("Chat.OnDamage");
+    case "save":
+      return Array.isArray(e.abilities) && e.abilities.length
+        ? t("Chat.SaveAbilities", { abilities: escapeHTML(e.abilities.map(abilityLabel).join(", ")) }) : t("Chat.OnSave");
+    case "spell": return range > 0 ? t("Chat.SpellRange", { range }) : t("Chat.OnSpell");
+    case "mythic-trait": return t("Chat.MythicTrait");
+    case "recharge": return rechargeText(option.item);
+  }
+  const base = t("Chat.Cost", { cost: escapeHTML(option.cost) });
   return option.kind === "villain" ? `${base} · ${t("Chat.OncePerCombat")}` : base;
 }
 
 function renderOption(actor, option) {
   const { item, kind, cost, entry } = option;
-  const effect = entry?.effect ? `<div class="dxrm-effect">${escapeHTML(entry.effect)}</div>` : "";
+  const effect = (entry?.effect ? `<div class="dxrm-effect">${escapeHTML(entry.effect)}</div>` : "")
+    + (option.note ? `<div class="dxrm-note">${escapeHTML(option.note)}</div>` : "");
   return `
-    <div class="dxrm-option dxrm-${kind}" data-item-uuid="${escapeHTML(item.uuid)}" data-kind="${kind}" data-cost="${cost}">
+    <div class="dxrm-option dxrm-${escapeHTML(kind)}" data-item-uuid="${escapeHTML(item.uuid)}" data-kind="${escapeHTML(kind)}" data-cost="${escapeHTML(cost)}">
       <div class="dxrm-row">
         <button type="button" class="dxrm-use" data-item-uuid="${escapeHTML(item.uuid)}">
           <img src="${escapeHTML(item.img)}" alt="">
           <span class="dxrm-name">${escapeHTML(item.name)}</span>
           <span class="dxrm-label" data-label>${costText(option)}</span>
         </button>
+        ${kind === "recharge" ? `<button type="button" class="dxrm-recharge" data-item-uuid="${escapeHTML(item.uuid)}"
+                data-tooltip="${escapeHTML(t("Chat.RollRecharge"))}"><i class="fa-solid fa-dice-six"></i></button>` : ""}
         <button type="button" class="dxrm-open" data-item-uuid="${escapeHTML(item.uuid)}"
                 data-tooltip="${escapeHTML(t("Chat.Open"))}"><i class="fa-solid fa-book-open"></i></button>
         <button type="button" class="dxrm-exclude" data-item-uuid="${escapeHTML(item.uuid)}"
@@ -1212,7 +1630,7 @@ function checkLair(combat, prior, current, priorCombatant, currentCombatant) {
     if (options.length && !groups.some(g => g.actor === actor)) groups.push({ actor, options, count });
   }
   if (!groups.length) return;
-  crumb("card.post", { card: "lair", groups: groups.length, posted: true, newRound, whispered: setting("WhisperGM") });
+  crumb("card.post", { card: "lair", groups: groups.length, posted: true, newRound, whispered: cardWhispered("lair") });
   lairDone.add(key);
   postLairCard(combat, groups);
 }
@@ -1241,7 +1659,7 @@ async function postLairCard(combat, groups) {
   return ChatMessage.implementation.create({
     content,
     speaker: { alias: t("Chat.Speaker") },
-    whisper: whisperTargets(),
+    whisper: cardTargets("lair"),
     flags: { [MODULE_ID]: { card: "lair", combatId: combat.id, round: combat.round, actorUuids: groups.map(g => g.actor.uuid) } }
   });
 }
@@ -1267,7 +1685,7 @@ async function onSaveRolled(actor, roll, ability) {
   const failed = saveFailed(roll);
   crumb("resist.save", { failed: failed === null ? "unknown" : failed, uses: res.value, max: res.max });
   if (failed !== true) return;
-  crumb("card.post", { card: "resist", groups: 1, posted: true, whispered: setting("WhisperGM") });
+  crumb("card.post", { card: "resist", groups: 1, posted: true, whispered: cardWhispered("resist") });
 
   const abilityLabel = CONFIG.DND5E?.abilities?.[ability]?.label ?? String(ability ?? "").toUpperCase();
   const dc = roll.options?.target ?? roll.options?.dc;
@@ -1292,7 +1710,7 @@ async function onSaveRolled(actor, roll, ability) {
   await ChatMessage.implementation.create({
     content,
     speaker: { alias: t("Chat.Speaker") },
-    whisper: whisperTargets(),
+    whisper: cardTargets("resist"),
     flags: { [MODULE_ID]: { card: "resist", actorUuids: [actor.uuid] } }
   });
 }
@@ -1363,13 +1781,22 @@ Hooks.on("createChatMessage", message => {
 });
 
 function onAttackMessage(message) {
-  if (!isResponsibleGM() || !setting("HitReminders")) return;
+  if (!isResponsibleGM()) return;
   const flags = message.flags?.dnd5e;
   if (flags?.roll?.type !== "attack") return;
   const targets = Array.isArray(flags.targets) ? flags.targets : [];
   if (!targets.length) return;
   const roll = message.rolls?.[0];
   if (!roll || !Number.isFinite(roll.total)) return;
+  // Remember the attacker of each target it didn't miss: the likely killer for "when it kills a creature"
+  // death triggers (an unknown AC counts, a known miss doesn't).
+  const attacker = ChatMessage.implementation.getSpeakerActor?.(message.speaker);
+  if (attacker?.uuid) {
+    for (const target of targets) {
+      if (target?.uuid && attackHits(roll, target.ac) !== false) lastAttacker.set(target.uuid, { uuid: attacker.uuid, at: Date.now() });
+    }
+  }
+  if (!setting("HitReminders")) return;
   const melee = isMeleeAttack(message, roll) === true;
 
   const ignorePlayers = setting("IgnorePlayerOwned");
@@ -1385,7 +1812,7 @@ function onAttackMessage(message) {
   }
   crumb("hit.check", { targets: targets.length, melee, groups: groups.length });
   if (groups.length) {
-    crumb("card.post", { card: "hit", groups: groups.length, posted: true, whispered: setting("WhisperGM") });
+    crumb("card.post", { card: "hit", groups: groups.length, posted: true, whispered: cardWhispered("hit") });
     postHitCard(message, roll, groups, melee);
   }
 }
@@ -1413,7 +1840,7 @@ async function postHitCard(message, roll, groups, melee) {
   return ChatMessage.implementation.create({
     content,
     speaker: { alias: t("Chat.Speaker") },
-    whisper: whisperTargets(),
+    whisper: cardTargets("hit"),
     flags: { [MODULE_ID]: { card: "hit", actorUuids: groups.map(g => g.actor.uuid) } }
   });
 }
@@ -1444,12 +1871,834 @@ async function useResistance(actor) {
 }
 
 /* -------------------------------------------- */
+/*  Helpers: tokens, distance, generic cards    */
+/* -------------------------------------------- */
+
+/** The actor's token on the canvas, or null. */
+function tokenOf(actor) {
+  const placeable = actor?.token?.object ?? actor?.getActiveTokens?.()[0] ?? null;
+  return placeable?.document ? placeable : null;
+}
+
+/**
+ * Distance in grid units (feet) between two actors' tokens, roughly edge to edge, or null when it can't be
+ * measured (no canvas, a token missing or on another scene).
+ */
+function distanceBetween(a, b) {
+  try {
+    if (typeof canvas === "undefined" || !canvas?.ready || !canvas.grid) return null;
+    const ta = tokenOf(a);
+    const tb = tokenOf(b);
+    if (!ta || !tb || ta.document.parent !== canvas.scene || tb.document.parent !== canvas.scene) return null;
+    const d = canvas.grid.measurePath([ta.center, tb.center]).distance;
+    const size = tok => Math.max(Number(tok.document.width) || 1, Number(tok.document.height) || 1);
+    const edge = ((size(ta) - 1) + (size(tb) - 1)) * (Number(canvas.grid.distance) || 5) / 2;
+    return Number.isFinite(d) ? Math.max(0, d - edge) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Within range? Without a range, or when it can't be measured, yes (one reminder too many beats a missed one). */
+function withinRange(a, b, range) {
+  const r = Number(range);
+  if (!Number.isFinite(r) || r <= 0) return true;
+  const d = distanceBetween(a, b);
+  return d === null || d <= r;
+}
+
+/** On different sides: one has a player owner and the other doesn't. */
+const opposed = (a, b) => !!a?.hasPlayerOwner !== !!b?.hasPlayerOwner;
+
+/**
+ * On the same side: by the tokens' disposition when both have a token on the canvas (friendly with friendly,
+ * hostile with hostile; secret tokens are nobody's ally), otherwise by player ownership.
+ */
+function allied(a, b) {
+  const da = Number(tokenOf(a)?.document?.disposition);
+  const db = Number(tokenOf(b)?.document?.disposition);
+  if (Number.isFinite(da) && Number.isFinite(db)) {
+    const secret = globalThis.CONST?.TOKEN_DISPOSITIONS?.SECRET ?? -2;
+    return da === db && da !== secret;
+  }
+  return !opposed(a, b);
+}
+
+/** Other living actors around: the combatants of the actor's combat and the tokens on the canvas. */
+function otherActors(actor) {
+  const seen = new Map();
+  const add = other => {
+    if (!other?.uuid || other.uuid === actor?.uuid || seen.has(other.uuid)) return;
+    if ((currentHp(other) ?? 1) <= 0) return;
+    seen.set(other.uuid, other);
+  };
+  for (const c of combatOf(actor)?.combatants ?? []) if (!c.isDefeated) add(c.actor);
+  if (typeof canvas !== "undefined" && canvas?.ready) for (const tok of canvas.tokens?.placeables ?? []) add(tok.actor);
+  return [...seen.values()];
+}
+
+const damageLabel = type => globalThis.CONFIG?.DND5E?.damageTypes?.[type]?.label ?? String(type ?? "");
+const abilityLabel = key => globalThis.CONFIG?.DND5E?.abilities?.[key]?.label ?? String(key ?? "").toUpperCase();
+
+/**
+ * Post a card with one group per actor.
+ * @param {string} card   flag and CSS name ("turn-traits", "bloodied", ...)
+ * @param {object[]} groups  [{ actor, text?, options, extra? }]; text and extra are HTML the caller escaped
+ */
+async function postGroupsCard(card, icon, title, groups, flags = {}) {
+  if (!groups.length) return null;
+  crumb("card.post", { card: fixedValue(card, CARDS), groups: groups.length, posted: true, whispered: cardWhispered(card) });
+  const content = `
+    <div class="dxrm-card dxrm-${card}">
+      <h3 class="dxrm-title"><i class="fa-solid ${icon}"></i> ${title}</h3>
+      ${groups.map(g => `
+        <div class="dxrm-group" data-actor-uuid="${escapeHTML(g.actor.uuid)}">
+          <div class="dxrm-header">
+            <img src="${escapeHTML(displayImg(g.actor))}" alt="">
+            <div class="dxrm-who"><strong>${escapeHTML(displayName(g.actor))}</strong></div>
+          </div>
+          ${g.text ? `<p class="dxrm-text">${g.text}</p>` : ""}
+          ${g.options.map(o => renderOption(g.actor, o)).join("")}
+          ${g.extra ?? ""}
+        </div>`).join("")}
+    </div>`;
+
+  return ChatMessage.implementation.create({
+    content,
+    speaker: { alias: t("Chat.Speaker") },
+    whisper: cardTargets(card),
+    flags: { [MODULE_ID]: { card, actorUuids: groups.map(g => g.actor.uuid), ...flags } }
+  });
+}
+
+/* -------------------------------------------- */
+/*  Start / end of turn: traits, recharge, auras */
+/* -------------------------------------------- */
+
+/** Can this combatant's own traits remind (alive, and not a player's creature when those are skipped)? */
+function ownTurnEligible(combatant) {
+  const actor = combatant?.actor;
+  if (!actor || combatant.isDefeated) return false;
+  return !(setting("IgnorePlayerOwned") && actor.hasPlayerOwner);
+}
+
+/** Damage types taken since the start (or end) of the creature's last turn, recorded when dnd5e applied them. */
+function takenSince(actor, phase) {
+  return damageSince.get(actor?.uuid)?.[phase] ?? new Set();
+}
+
+/** Turn trait option with its note: Regeneration stopped by fire, Berserk at low HP. */
+function turnTraitOption(actor, option, phase) {
+  const entry = option.entry ?? {};
+  const stop = Array.isArray(entry.stopTypes) ? entry.stopTypes : [];
+  const taken = takenSince(actor, phase);
+  const stopped = stop.filter(type => taken.has(type));
+  let note = "";
+  if (stopped.length) note = t("Chat.TraitStopped", { types: stopped.map(damageLabel).join(", ") });
+  else if (Number(entry.hpAtMost) > 0) note = t("Chat.TraitLowHp", { hp: currentHp(actor) ?? "?", max: entry.hpAtMost });
+  return { ...option, note };
+}
+
+/** Berserk-style traits only apply at or below their HP. */
+function hpConditionMet(actor, entry) {
+  const limit = Number(entry?.hpAtMost);
+  if (!Number.isFinite(limit) || limit <= 0) return true;
+  const hp = currentHp(actor);
+  return hp === null || hp <= limit;
+}
+
+/**
+ * Where an item's dnd5e (4.x+) recharge lives: { uses, activity }, the item's own uses first, else the first
+ * activity whose uses recharge (activity is null for the item's own). null without one.
+ */
+function rechargeSource(item) {
+  const recharges = uses => Array.isArray(uses?.recovery) && uses.recovery.some(r => r?.period === "recharge");
+  if (recharges(item?.system?.uses)) return { uses: item.system.uses, activity: null };
+  const activity = activitiesOf(item).find(a => recharges(a?.uses));
+  return activity ? { uses: activity.uses, activity } : null;
+}
+
+/** dnd5e recharge of an item: { min, ready } or null. 4.x+: uses.recovery "recharge" (item or activity); 3.x: system.recharge. */
+function rechargeInfo(item) {
+  const source = rechargeSource(item);
+  if (source) {
+    const rec = source.uses.recovery.find(r => r?.period === "recharge");
+    return { min: Number(rec.formula) || 6, ready: Number(source.uses.value) > 0 };
+  }
+  const old = item?.system?.recharge;
+  if (old && Number(old.value) > 0) return { min: Number(old.value), ready: !!old.charged };
+  return null;
+}
+
+function rechargeText(item) {
+  const info = rechargeInfo(item);
+  if (!info) return "";
+  const range = info.min >= 6 ? "6" : `${info.min}–6`;
+  return t(info.ready ? "Chat.RechargeReady" : "Chat.RechargeSpent", { range });
+}
+
+function refreshRecharge(option) {
+  const item = fromUuidSync(option.dataset.itemUuid);
+  const info = rechargeInfo(item);
+  const label = option.querySelector("[data-label]");
+  if (label && item) label.textContent = rechargeText(item);
+  option.classList.toggle("dxrm-spent", !!info && !info.ready);
+  const roll = option.querySelector("button.dxrm-recharge");
+  if (roll) roll.disabled = !game.user.isGM || !info || info.ready;
+}
+
+/** Roll an item's recharge through the system (dnd5e 4.x+ uses, or the 3.x item method). */
+async function rollRecharge(item) {
+  if (!game.user.isGM || !item) return null;
+  // Recharge only on an activity (dnd5e 5.x): that activity's uses roll it.
+  const source = rechargeSource(item);
+  if (source?.activity && typeof source.uses.rollRecharge === "function") return source.uses.rollRecharge();
+  if (typeof item.rollRecharge === "function") return item.rollRecharge();
+  if (typeof item.system?.uses?.rollRecharge === "function") return item.system.uses.rollRecharge();
+  ui.notifications.warn(t("Notify.NoRecharge", { item: item.name }));
+  return null;
+}
+
+function rechargeOptions(actor) {
+  return [...(actor?.items ?? [])]
+    // "Never remind" on the item (Reminder dialog, the card's exclude button) leaves it out here too.
+    .filter(item => item.getFlag?.(MODULE_ID, "kind") !== "none" && rechargeInfo(item))
+    .map(item => ({ item, kind: "recharge", cost: 1, entry: null }));
+}
+
+/** Auras of other creatures that the current creature starts its turn in (Stench). Needs measured distances. */
+function auraOptions(actor) {
+  const out = [];
+  const ignorePlayers = setting("IgnorePlayerOwned");
+  for (const other of otherActors(actor)) {
+    if (ignorePlayers && other.hasPlayerOwner) continue;
+    const d = distanceBetween(actor, other);
+    if (d === null) continue;
+    for (const option of findReminders(other).filter(r => r.kind === "aura")) {
+      const range = Number(option.entry?.rangeFt) || 5;
+      if (d <= range) out.push({ ...option, note: t("Chat.AuraFrom", { name: displayName(other) }) });
+    }
+  }
+  return out;
+}
+
+/** One card per turn change: the end of the last creature's turn and the start of the next one's. */
+function checkTurnTraits(combat, priorCombatant, currentCombatant, turnEnded) {
+  const groups = [];
+  const wantTurn = setting("TurnReminders");
+
+  // The prior creature's turn ended (also a lone combatant whose round advanced). Its end window is
+  // cleared even while turn reminders are off, so old damage doesn't show up once they are on again.
+  if (priorCombatant && turnEnded && ownTurnEligible(priorCombatant)) {
+    const actor = priorCombatant.actor;
+    const options = wantTurn
+      ? findReminders(actor)
+        .filter(r => r.kind === "turn" && r.entry?.phase === "end" && hpConditionMet(actor, r.entry))
+        .map(o => turnTraitOption(actor, o, "end"))
+      : [];
+    if (options.length) groups.push({ actor, text: t("Chat.TurnEndText", { name: escapeHTML(displayName(actor)) }), options });
+    damageSince.get(actor.uuid)?.end.clear();
+  }
+
+  const actor = currentCombatant?.actor;
+  if (actor && !currentCombatant.isDefeated) {
+    const own = ownTurnEligible(currentCombatant);
+    const options = [];
+    if (own && wantTurn) {
+      options.push(...findReminders(actor)
+        .filter(r => r.kind === "turn" && r.entry?.phase !== "end" && hpConditionMet(actor, r.entry))
+        .map(o => turnTraitOption(actor, o, "start")));
+    }
+    if (own && setting("RechargeReminders")) options.push(...rechargeOptions(actor));
+    if (setting("AuraReminders")) options.push(...auraOptions(actor));
+    if (options.length) groups.push({ actor, text: t("Chat.TurnStartText", { name: escapeHTML(displayName(actor)) }), options });
+    damageSince.get(actor.uuid)?.start.clear();
+  }
+
+  if (groups.length) postTurnTraitsCard(combat, groups);
+}
+
+async function postTurnTraitsCard(combat, groups) {
+  await deletePrevious(combat, "turn-traits");
+  return postGroupsCard("turn-traits", "fa-hourglass-half", t("Chat.TurnTraitsTitle"), groups,
+    { combatId: combat.id, round: combat.round });
+}
+
+/* -------------------------------------------- */
+/*  HP changes: death, bloodied, damage, mythic  */
+/* -------------------------------------------- */
+
+/**
+ * Path inside actor.system that holds the current HP number: the HpPath setting, otherwise the
+ * system's primary token attribute (dnd5e: attributes.hp.value).
+ */
+function hpPathFor(actor) {
+  const custom = String(setting("HpPath") ?? "").trim();
+  if (custom) return custom.replace(/^system\./, "");
+  const attr = game.system.primaryTokenAttribute || "attributes.hp";
+  const val = getProp(actor?.system ?? {}, attr);
+  if (val && typeof val === "object" && "value" in val) return `${attr}.value`;
+  return attr;
+}
+
+function currentHp(actor) {
+  const v = Number(getProp(actor?.system ?? {}, hpPathFor(actor)));
+  return Number.isFinite(v) ? v : null;
+}
+
+/** Maximum HP next to the watched value (attributes.hp.value -> attributes.hp.max), or null. */
+function maxHp(actor) {
+  const path = hpPathFor(actor);
+  if (!path.endsWith(".value")) return null;
+  const v = Number(getProp(actor?.system ?? {}, path.replace(/\.value$/, ".max")));
+  return Number.isFinite(v) && v > 0 ? v : null;
+}
+
+// Remember the HP before the update (on the client that makes it); it travels with the update options.
+Hooks.on("preUpdateActor", (actor, changes, options) => {
+  try {
+    if (!foundry.utils.hasProperty(changes, `system.${hpPathFor(actor)}`)) return;
+    options[PREV_HP_KEY] = currentHp(actor);
+  } catch (err) {
+    console.error(`${MODULE_ID} | preUpdateActor`, err);
+  }
+});
+
+// Fires on every client: only the active GM posts.
+Hooks.on("updateActor", (actor, changes, options) => {
+  try {
+    onHpChange(actor, changes, options);
+  } catch (err) {
+    console.error(`${MODULE_ID} | updateActor`, err);
+  }
+});
+
+// Fallback for unlinked tokens, in case the actor hook doesn't fire for synthetic actors.
+Hooks.on("updateToken", (tokenDoc, changes, options) => {
+  try {
+    if (tokenDoc.actorLink || !changes.delta?.system || !tokenDoc.actor) return;
+    const system = { system: changes.delta.system };
+    if (!foundry.utils.hasProperty(system, `system.${hpPathFor(tokenDoc.actor)}`)) return;
+    onHpChange(tokenDoc.actor, system, options);
+  } catch (err) {
+    console.error(`${MODULE_ID} | updateToken`, err);
+  }
+});
+
+function onHpChange(actor, changes, options) {
+  if (!isResponsibleGM() || !actor) return;
+  if (!foundry.utils.hasProperty(changes, `system.${hpPathFor(actor)}`)) return;
+  const hp = currentHp(actor);
+  if (hp === null) return;
+  const prev = typeof options?.[PREV_HP_KEY] === "number" ? options[PREV_HP_KEY] : null;
+
+  // updateActor and updateToken can both report the same change of an unlinked token.
+  const stamp = `${prev}:${hp}`;
+  const last = lastHpChange.get(actor.uuid);
+  if (last?.stamp === stamp && Date.now() - last.at < 1000) return;
+  lastHpChange.set(actor.uuid, { stamp, at: Date.now() });
+
+  if (prev !== null && hp < prev) trackTurnDamage(actor, prev - hp);
+  if (prev !== null && prev <= 0 && hp > 0) onRevived(actor);
+  if (prev !== null) checkBloodied(actor, prev, hp);
+  checkDeath(actor, hp, prev);
+}
+
+/* Death triggers ------------------------------- */
+
+/** The creature's own death trigger for the moment it drops to 0 HP (not another creature's, not a death save's). */
+const isDropTrigger = r => r.kind === "death" && !OTHERS_DEATH_TRIGGERS.includes(r.entry?.trigger) && r.entry?.trigger !== "death_save";
+
+function checkDeath(actor, hp, prev) {
+  const key = actor.uuid;
+  if (hp > 0) {
+    deathAlerted.delete(key);
+    return;
+  }
+  // Already at 0 before this update: not a new drop.
+  if (prev !== null && prev <= 0) return;
+  if (deathAlerted.has(key)) return;
+
+  const skipOwn = setting("IgnorePlayerOwned") && actor.hasPlayerOwner;
+  const deathOn = setting("DeathReminders") && !deathModuleActive();
+  const own = deathOn && !skipOwn ? findReminders(actor).filter(isDropTrigger) : [];
+  const others = deathOn && setting("DeathOthers") ? deathOthers(actor) : [];
+  const mythic = !skipOwn && setting("MythicReminders") ? mythicAtZero(actor) : null;
+  if (!own.length && !others.length && !mythic) return;
+
+  deathAlerted.add(key);
+  postDeathCard(actor, own, others, mythic);
+}
+
+/** Effects on the dying creature that a caster put there (Hunter's Mark, Hex): is `other` that caster? */
+function markedBy(effects, other, option) {
+  const names = [option.item?.name, option.entry?.name].filter(Boolean).map(n => withoutParens(normalizeName(n)));
+  return effects.some(effect => {
+    const name = withoutParens(normalizeName(effect?.name));
+    const sameName = !!name && names.some(n => n && (name === n || name.includes(n)));
+    let origin = null;
+    try {
+      origin = effect?.origin ? fromUuidSync(effect.origin, { strict: false }) : null;
+    } catch {
+      origin = null;
+    }
+    const originActor = origin instanceof Actor ? origin : origin?.actor ?? origin?.item?.actor ?? null;
+    if (originActor) return originActor.uuid === other.uuid && (sameName || origin === option.item || origin?.item === option.item);
+    return sameName;
+  });
+}
+
+/** Is `companion` a creature of the player who owns the character `owner` (a familiar, steed, steel defender)? */
+function isCompanionOf(companion, owner) {
+  if (owner?.type !== "character" || companion?.type === "character") return false;
+  const owners = a => Object.entries(a?.ownership ?? {})
+    .filter(([id, level]) => id !== "default" && level >= 3 && !game.users.get(id)?.isGM)
+    .map(([id]) => id);
+  const ownerIds = new Set(owners(owner));
+  return owners(companion).some(id => ownerIds.has(id));
+}
+
+/**
+ * Death triggers of other creatures: the killer (last attacker or the creature whose turn it is), the caster
+ * whose mark is on the creature, the companion's owner, and creatures in range.
+ * @returns {{actor: Actor, options: object[]}[]}
+ */
+function deathOthers(actor) {
+  const killers = new Set();
+  const attacker = lastAttacker.get(actor.uuid);
+  if (attacker && Date.now() - attacker.at < 120000) killers.add(attacker.uuid);
+  const current = combatOf(actor)?.combatant?.actor;
+  if (current) killers.add(current.uuid);
+  const effects = [...(actor.appliedEffects ?? actor.effects ?? [])];
+
+  const groups = [];
+  for (const other of otherActors(actor)) {
+    const options = findReminders(other).filter(r => {
+      if (r.kind !== "death") return false;
+      const trigger = r.entry?.trigger;
+      if (!OTHERS_DEATH_TRIGGERS.includes(trigger)) return false;
+      if (trigger === "you_kill") return killers.has(other.uuid) && opposed(actor, other);
+      if (trigger === "marked_target_dies") return markedBy(effects, other, r);
+      if (trigger === "companion_dies") return isCompanionOf(actor, other);
+      return opposed(actor, other) && withinRange(actor, other, r.entry?.rangeFt);
+    });
+    if (options.length) groups.push({ actor: other, options });
+  }
+  return groups;
+}
+
+/** A creature with mythic actions whose mythic trait hasn't triggered yet: its trait may trigger now. */
+function mythicAtZero(actor) {
+  if (!findReminders(actor).some(r => r.kind === "mythic")) return null;
+  const combat = combatOf(actor);
+  if (mythicActive(combat, actor)) return null;
+  return { combat, traits: mythicTraitItems(actor).map(item => ({ item, kind: "mythic-trait", cost: 1, entry: null })) };
+}
+
+/** Back above 0 HP with mythic actions: that was its mythic trait, so its mythic actions are available now. */
+function onRevived(actor) {
+  if (!setting("MythicReminders") || !findReminders(actor).some(r => r.kind === "mythic")) return;
+  const combat = combatOf(actor);
+  if (!combat?.started || mythicActive(combat, actor)) return;
+  markMythicActive(actor, combat).then(done => {
+    if (done) ui.notifications.info(t("Notify.MythicActive", { name: displayName(actor) }));
+  });
+}
+
+/**
+ * Post the death trigger card for an actor (API: ignores HP and the other checks).
+ * @param {Actor} actor
+ * @param {object[]|Item[]} [options]  findReminders() results or items; default: the actor's own death triggers
+ */
+/**
+ * Death Trigger Alerts' triggerStatus, with its return values: { trigger, reason: "always" | "never" | "list" |
+ * "none", detail? } ("always" / "never": set on the item, this module's setting or the old one; detail: the
+ * matched list entry's name).
+ */
+function triggerStatus(item) {
+  const flag = item?.getFlag?.(MODULE_ID, "kind");
+  const status = kindOf(item);
+  if (status.kind === "death") {
+    if (status.reason === "flag") return { trigger: true, reason: "always" };
+    return { trigger: true, reason: "list", detail: status.entry?.name ?? "" };
+  }
+  const ownFlag = flag === "none" || KINDS.includes(flag);
+  if (flag === "none" || (!ownFlag && oldDeathFlag(item) === false)) return { trigger: false, reason: "never" };
+  return { trigger: false, reason: "none" };
+}
+
+async function deathAlert(actor, options) {
+  if (!game.user.isGM || !actor) return null;
+  options ??= findReminders(actor).filter(isDropTrigger);
+  const list = options.map(o => (o instanceof Item ? { item: o, kind: "death", cost: 1, entry: kindOf(o).entry ?? null } : o));
+  return postDeathCard(actor, list, [], null);
+}
+
+async function postDeathCard(actor, own, others = [], mythic = null) {
+  if (!own?.length && !others.length && !mythic) return null;
+  const name = escapeHTML(displayName(actor));
+  const groups = [];
+  if (own?.length || mythic) {
+    const mythicHtml = mythic ? `
+      <p class="dxrm-text">${t("Chat.MythicText", { name })}</p>
+      <div class="dxrm-row">
+        <button type="button" class="dxrm-mythic-on" data-actor-uuid="${escapeHTML(actor.uuid)}"
+                data-combat-id="${escapeHTML(mythic.combat?.id ?? "")}">
+          <i class="fa-solid fa-star"></i> <span>${t("Chat.MythicOn")}</span>
+        </button>
+      </div>` : "";
+    groups.push({
+      actor,
+      text: own?.length ? t("Chat.DeathText", { name }) : "",
+      options: [
+        ...(own ?? []).map(o => ({ ...o, kind: "death" })),
+        ...(mythic?.traits ?? []).filter(m => !(own ?? []).some(o => o.item === m.item))
+      ],
+      extra: mythicHtml
+    });
+  }
+  for (const group of others) {
+    groups.push({ actor: group.actor, text: t("Chat.DeathOthersText", { name }), options: group.options.map(o => ({ ...o, kind: "death" })) });
+  }
+  return postGroupsCard("death", "fa-skull", t(own?.length || others.length ? "Chat.DeathTitle" : "Chat.MythicTitle"), groups);
+}
+
+/* Bloodied ------------------------------------- */
+
+function checkBloodied(actor, prev, hp) {
+  if (!setting("BloodiedReminders") || hp <= 0) return;
+  if (setting("IgnorePlayerOwned") && actor.hasPlayerOwner) return;
+  const max = maxHp(actor);
+  if (!max || !(prev > max / 2 && hp <= max / 2)) return;
+  const options = findReminders(actor).filter(r => r.kind === "bloodied");
+  if (!options.length) return;
+  postGroupsCard("bloodied", "fa-droplet", t("Chat.BloodiedTitle"),
+    [{ actor, text: t("Chat.BloodiedText", { name: escapeHTML(displayName(actor)), hp, max }), options }]);
+}
+
+/* Damage taken --------------------------------- */
+
+/** Damage in one combat turn crossing an entry's threshold (Swallow: 30 damage from a creature inside). */
+function trackTurnDamage(actor, amount) {
+  if (!setting("DamageReminders") || (setting("IgnorePlayerOwned") && actor.hasPlayerOwner)) return;
+  const combat = combatOf(actor);
+  if (!combat?.started) return;
+  const key = `${combat.id}:${combat.round}:${combat.turn}`;
+  const rec = turnDamage.get(actor.uuid);
+  const before = rec?.key === key ? rec.total : 0;
+  const total = before + amount;
+  turnDamage.set(actor.uuid, { key, total });
+
+  const options = findReminders(actor).filter(r => {
+    const limit = Number(r.entry?.threshold);
+    return r.kind === "damage" && limit > 0 && before < limit && total >= limit;
+  });
+  if (!options.length) return;
+  postGroupsCard("damage", "fa-heart-crack", t("Chat.DamageTitle"),
+    [{ actor, text: t("Chat.DamageThresholdText", { name: escapeHTML(displayName(actor)), total }), options }]);
+}
+
+// dnd5e works out the damage (with its types) right before applying it; remember the types for applyDamage.
+// The damage preview in chat cards also calculates, so nothing is posted here.
+Hooks.on("dnd5e.calculateDamage", (actor, damages, options) => {
+  try {
+    if (!game.user.isGM || !actor?.uuid || !Array.isArray(damages) || !options || typeof options !== "object") return;
+    // Only types that do damage after resistances and immunities (an immune type is calculated as 0).
+    const types = [...new Set(damages.filter(d => Number(d?.value) > 0).map(d => d?.type)
+      .filter(type => typeof type === "string" && type !== "healing" && type !== "temphp"))];
+    // One queue per options object and actor: a macro that reuses one options object for several
+    // applications to the same actor gets each calculation's types back in order.
+    const byActor = lastDamageTypes.get(options) ?? new Map();
+    const queue = byActor.get(actor.uuid) ?? [];
+    queue.push(types);
+    // Previews recalculate with the same options on every render: keep only the latest few.
+    if (queue.length > DAMAGE_QUEUE_MAX) queue.splice(0, queue.length - DAMAGE_QUEUE_MAX);
+    byActor.set(actor.uuid, queue);
+    lastDamageTypes.set(options, byActor);
+  } catch (err) {
+    console.error(`${MODULE_ID} | calculateDamage`, err);
+  }
+});
+
+// Fires only on the client that applied the damage (usually the GM).
+Hooks.on("dnd5e.applyDamage", (actor, amount, options) => {
+  try {
+    onDamageApplied(actor, amount, options);
+  } catch (err) {
+    console.error(`${MODULE_ID} | applyDamage`, err);
+  }
+});
+
+/** Note damage types an actor took in its windows since the start / end of its last turn (for Regeneration). */
+function recordDamageTypes(actor, types) {
+  const since = damageSince.get(actor.uuid) ?? { start: new Set(), end: new Set() };
+  for (const type of types) {
+    since.start.add(type);
+    since.end.add(type);
+  }
+  damageSince.set(actor.uuid, since);
+}
+
+function onDamageApplied(actor, amount, damageOptions) {
+  if (!game.user.isGM || !actor?.uuid || !damageOptions || typeof damageOptions !== "object") return;
+  // The types of this application's own calculation (same options object, oldest first), used once.
+  const byActor = lastDamageTypes.get(damageOptions);
+  const queue = byActor?.get(actor.uuid);
+  const types = queue?.shift();
+  if (queue && !queue.length) byActor.delete(actor.uuid);
+  if (!types?.length || Number(amount) < 0) return;
+
+  recordDamageTypes(actor, types);
+  // The turn traits are checked by the responsible GM: send it applied damage from another GM's client.
+  if (!isResponsibleGM()) emitSocket({ type: "damage", actorUuid: actor.uuid, types });
+
+  if (!setting("DamageReminders") || (setting("IgnorePlayerOwned") && actor.hasPlayerOwner)) return;
+  const options = findReminders(actor).filter(r => r.kind === "damage"
+    && Array.isArray(r.entry?.damageTypes) && r.entry.damageTypes.some(type => types.includes(type)));
+  if (!options.length) return;
+  postGroupsCard("damage", "fa-heart-crack", t("Chat.DamageTitle"), [{
+    actor,
+    text: t("Chat.DamageTypesText", { name: escapeHTML(displayName(actor)), types: escapeHTML(types.map(damageLabel).join(", ")) }),
+    options
+  }]);
+}
+
+/* -------------------------------------------- */
+/*  Saving throws: before the roll              */
+/* -------------------------------------------- */
+
+/** Traits that change a saving throw (Magic Resistance, Evasion): whisper them while the roll dialog is open. */
+function onSaveStart(actor, ability, config) {
+  if (!game.user.isGM || !setting("SaveReminders") || !(actor instanceof Actor)) return;
+  if (config?.isConcentration) return;
+  // dnd5e rolls a death save as a saving throw too: those get the death save card (onDeathSaveStart).
+  if (Array.isArray(config?.hookNames) && config.hookNames.includes("deathSave")) return;
+  if (setting("IgnorePlayerOwned") && actor.hasPlayerOwner) return;
+  const key = `${actor.uuid}:${ability}`;
+  if (Date.now() - (lastSaveCard.get(key) ?? 0) < 1500) return;
+  const options = findReminders(actor).filter(r => {
+    const abilities = r.entry?.abilities;
+    return r.kind === "save" && (!Array.isArray(abilities) || !abilities.length || abilities.includes(ability));
+  });
+  if (!options.length) return;
+  lastSaveCard.set(key, Date.now());
+  postGroupsCard("save", "fa-shield", t("Chat.SaveTitle"),
+    [{ actor, text: t("Chat.SaveText", { name: escapeHTML(displayName(actor)), ability: escapeHTML(abilityLabel(ability)) }), options }]);
+}
+
+// dnd5e 4.x / 5.x (config.subject, config.ability) and 3.x (actor, config, ability). Never return false here.
+for (const hook of ["dnd5e.preRollSavingThrowV2", "dnd5e.preRollSavingThrow"]) {
+  Hooks.on(hook, config => {
+    try {
+      onSaveStart(config?.subject, config?.ability, config);
+    } catch (err) {
+      console.error(`${MODULE_ID} | ${hook}`, err);
+    }
+  });
+}
+Hooks.on("dnd5e.preRollAbilitySave", (actor, config, ability) => {
+  try {
+    onSaveStart(actor, ability, config);
+  } catch (err) {
+    console.error(`${MODULE_ID} | preRollAbilitySave`, err);
+  }
+});
+
+/* -------------------------------------------- */
+/*  Death saving throws                         */
+/* -------------------------------------------- */
+
+/** Whose death save a "death_save" entry is for: `whose` "self" (default), "allies" or "both". */
+function deathSaveFor(entry, who) {
+  const whose = ["self", "allies", "both"].includes(entry?.whose) ? entry.whose : "self";
+  return who === "self" ? whose !== "allies" : whose !== "self";
+}
+
+/**
+ * A death saving throw is about to be rolled (on the roller's client, often a player's). The responsible GM
+ * posts the card; another client sends the event to it over the module socket.
+ */
+function onDeathSaveStart(actor) {
+  if (!(actor instanceof Actor) || !setting("DeathReminders") || deathModuleActive()) return;
+  // dnd5e calls more than one pre-roll hook for the same roll.
+  const key = `${actor.uuid}:death-save`;
+  if (Date.now() - (lastSaveCard.get(key) ?? 0) < 1500) return;
+  lastSaveCard.set(key, Date.now());
+  if (isResponsibleGM()) postDeathSaveCard(actor);
+  else emitSocket({ type: "deathSave", actorUuid: actor.uuid });
+}
+
+/** The dying creature's own death save triggers and those of allies in range (Searing Vengeance, Circle of Mortality). */
+function postDeathSaveCard(actor) {
+  if (!isResponsibleGM() || !setting("DeathReminders") || deathModuleActive()) return null;
+  const name = escapeHTML(displayName(actor));
+  const isDeathSave = r => r.kind === "death" && r.entry?.trigger === "death_save";
+  const groups = [];
+  if (!(setting("IgnorePlayerOwned") && actor.hasPlayerOwner)) {
+    const own = findReminders(actor).filter(r => isDeathSave(r) && deathSaveFor(r.entry, "self"));
+    if (own.length) groups.push({ actor, text: t("Chat.DeathSaveText", { name }), options: own });
+  }
+  if (setting("DeathOthers")) {
+    for (const other of otherActors(actor)) {
+      if (!allied(actor, other)) continue;
+      const options = findReminders(other).filter(r => isDeathSave(r) && deathSaveFor(r.entry, "allies")
+        && withinRange(actor, other, r.entry?.rangeFt));
+      if (options.length) groups.push({ actor: other, text: t("Chat.DeathSaveOthersText", { name }), options });
+    }
+  }
+  crumb("deathSave.check", { groups: groups.length });
+  return postGroupsCard("death-save", "fa-heart-pulse", t("Chat.DeathSaveTitle"), groups);
+}
+
+// dnd5e 4.1+ / 5.x: preRollDeathSaveV2 (config, dialog, message) with config.subject; 5.x also calls
+// preRollDeathSave with the same arguments, 4.0 calls it as (actor, rollData). Never return false here.
+for (const hook of ["dnd5e.preRollDeathSaveV2", "dnd5e.preRollDeathSave"]) {
+  Hooks.on(hook, (first) => {
+    try {
+      onDeathSaveStart(first instanceof Actor ? first : first?.subject);
+    } catch (err) {
+      noteError("deathSave", err);
+      console.error(`${MODULE_ID} | ${hook}`, err);
+    }
+  });
+}
+
+/* -------------------------------------------- */
+/*  Module socket                               */
+/* -------------------------------------------- */
+
+const SOCKET = `module.${MODULE_ID}`;
+/** Socket messages this client sent, handled and ignored (for the debug recorder). */
+const socketStats = { sent: 0, received: 0, ignored: 0 };
+const SOCKET_TYPES = ["damage", "deathSave"];
+const SOCKET_RESULTS = ["recorded", "posted", "notResponsible", "badSender", "badPayload", "notAllowed", "tooSoon", "unknownType"];
+
+function emitSocket(data) {
+  try {
+    if (!game.users.activeGM) return; // nobody to handle it
+    game.socket.emit(SOCKET, data);
+    socketStats.sent++;
+    crumb("socket.send", { type: fixedValue(data?.type, SOCKET_TYPES) });
+  } catch (err) {
+    noteError("socketSend", err);
+    console.error(`${MODULE_ID} | socket send`, err);
+  }
+}
+
+/**
+ * Socket messages come from any client, so nothing in them is trusted: the Foundry server appends the sender's
+ * user id after the emitted payload (a message with more arguments is ignored), the actor must resolve, and
+ * the message only records damage types or posts this module's own card, on the responsible GM only.
+ */
+function onSocket(data, senderId, ...extra) {
+  let result;
+  try {
+    result = handleSocket(data, senderId, extra);
+  } catch (err) {
+    noteError("socket", err);
+    console.error(`${MODULE_ID} | socket`, err);
+    result = "badPayload";
+  }
+  if (result === "recorded" || result === "posted") socketStats.received++;
+  else socketStats.ignored++;
+  crumb("socket.receive", { type: fixedValue(data?.type, SOCKET_TYPES), result: fixedValue(result, SOCKET_RESULTS) });
+}
+
+function handleSocket(data, senderId, extra) {
+  if (!isResponsibleGM()) return "notResponsible";
+  if (extra.length || typeof senderId !== "string") return "badSender";
+  const sender = game.users.get(senderId);
+  if (!sender) return "badSender";
+  if (!data || typeof data !== "object" || !SOCKET_TYPES.includes(data.type)) return "unknownType";
+  const uuid = data.actorUuid;
+  if (typeof uuid !== "string" || !uuid || uuid.length > 300) return "badPayload";
+  let actor = null;
+  try {
+    actor = fromUuidSync(uuid, { strict: false });
+  } catch {
+    actor = null;
+  }
+  if (!(actor instanceof Actor)) return "badPayload";
+
+  if (data.type === "damage") {
+    // Only GM clients record damage types (calculateDamage / applyDamage check game.user.isGM).
+    if (!sender.isGM) return "notAllowed";
+    const known = globalThis.CONFIG?.DND5E?.damageTypes ?? {};
+    const types = data.types;
+    if (!Array.isArray(types) || !types.length || types.length > 20) return "badPayload";
+    if (!types.every(type => typeof type === "string" && Object.hasOwn(known, type))) return "badPayload";
+    recordDamageTypes(actor, [...new Set(types)]);
+    return "recorded";
+  }
+
+  // deathSave: from a GM or an owner of the creature, which must be able to make death saves and be at 0 HP.
+  if (!sender.isGM && !actor.testUserPermission?.(sender, "OWNER")) return "notAllowed";
+  const death = getProp(actor.system ?? {}, "attributes.death");
+  if (!death || typeof death !== "object" || (currentHp(actor) ?? 1) > 0) return "badPayload";
+  const key = `${actor.uuid}:death-save`;
+  if (Date.now() - (lastSaveCard.get(key) ?? 0) < 1500) return "tooSoon";
+  lastSaveCard.set(key, Date.now());
+  postDeathSaveCard(actor);
+  return "posted";
+}
+
+/* -------------------------------------------- */
+/*  Spells cast nearby (Counterspell)           */
+/* -------------------------------------------- */
+
+/** A dnd5e spell usage message: { caster, item } or null. 4.x+: messageType "usage"; 3.x: flags.dnd5e.use. */
+function spellCast(message) {
+  const f = message?.flags?.dnd5e;
+  if (!f || !(f.messageType === "usage" || f.use)) return null;
+  if ((f.item?.type ?? f.use?.type) !== "spell") return null;
+  const uuid = f.item?.uuid ?? f.use?.itemUuid;
+  let item = null;
+  try {
+    item = message.getAssociatedItem?.() ?? (uuid ? fromUuidSync(uuid, { strict: false }) : null);
+  } catch {
+    item = null;
+  }
+  const caster = item?.actor ?? ChatMessage.implementation.getSpeakerActor?.(message.speaker) ?? null;
+  return caster ? { caster, item } : null;
+}
+
+// Fires on every client: only the active GM posts.
+Hooks.on("createChatMessage", message => {
+  try {
+    onSpellMessage(message);
+  } catch (err) {
+    console.error(`${MODULE_ID} | spell message`, err);
+  }
+});
+
+function onSpellMessage(message) {
+  if (!isResponsibleGM() || !setting("SpellReminders")) return;
+  const cast = spellCast(message);
+  if (!cast) return;
+  const { caster, item } = cast;
+  const ignorePlayers = setting("IgnorePlayerOwned");
+  const groups = [];
+  for (const other of otherActors(caster)) {
+    if ((ignorePlayers && other.hasPlayerOwner) || !opposed(other, caster)) continue;
+    const options = findReminders(other).filter(r => r.kind === "spell" && r.item !== item && withinRange(other, caster, r.entry?.rangeFt));
+    if (!options.length) continue;
+    groups.push({
+      actor: other,
+      text: t("Chat.SpellText", { name: escapeHTML(displayName(other)), caster: escapeHTML(displayName(caster)), spell: escapeHTML(item?.name ?? "") }),
+      options
+    });
+  }
+  if (groups.length) postGroupsCard("spell", "fa-wand-sparkles", t("Chat.SpellTitle"), groups);
+}
+
+/* -------------------------------------------- */
 /*  Chat cards: sound, buttons, live labels     */
 /* -------------------------------------------- */
 
 Hooks.on("createChatMessage", message => {
-  if (!game.user.isGM || !message.getFlag(MODULE_ID, "card")) return;
-  const src = setting("Sound");
+  const card = game.user.isGM ? message.getFlag(MODULE_ID, "card") : null;
+  if (!card) return;
+  const src = setting(card === "death" || card === "death-save" ? "DeathSound" : "Sound");
   if (!src) return;
   foundry.audio.AudioHelper.play({ src, volume: setting("Volume"), autoplay: true, loop: false }, false);
 });
@@ -1468,7 +2717,11 @@ function refreshLabels(message, html) {
 
     for (const option of group.querySelectorAll(".dxrm-option")) {
       const kind = option.dataset.kind;
-      if (kind === "lair" || kind === "hit") continue;
+      if (kind === "recharge") {
+        refreshRecharge(option);
+        continue;
+      }
+      if (!POINT_KINDS.includes(kind)) continue;
       const cost = Number(option.dataset.cost) || 1;
       const item = fromUuidSync(option.dataset.itemUuid);
       const used = kind === "villain" && villainUsed(combat, item);
@@ -1484,6 +2737,11 @@ function refreshLabels(message, html) {
       const use = option.querySelector("button.dxrm-use");
       if (use) use.disabled = !game.user.isGM || short || used;
     }
+  }
+  for (const btn of html.querySelectorAll("button.dxrm-mythic-on")) {
+    const actor = fromUuidSync(btn.dataset.actorUuid);
+    const combat = mythicButtonCombat(btn, actor);
+    btn.disabled = !game.user.isGM || !combat || mythicActive(combat, actor);
   }
   for (const btn of html.querySelectorAll("button.dxrm-resist-use")) {
     const actor = fromUuidSync(btn.dataset.actorUuid);
@@ -1541,6 +2799,47 @@ Hooks.on("renderChatMessageHTML", (message, html) => {
     });
   });
 
+  html.querySelectorAll("button.dxrm-recharge").forEach(btn => {
+    if (!game.user.isGM) {
+      btn.disabled = true;
+      return;
+    }
+    btn.addEventListener("click", async event => {
+      event.preventDefault();
+      event.stopPropagation();
+      const item = await fromUuid(btn.dataset.itemUuid);
+      if (!item) {
+        ui.notifications.warn(t("Notify.ItemMissing"));
+        return;
+      }
+      btn.disabled = true;
+      try {
+        await rollRecharge(item);
+      } finally {
+        rerenderFor(message);
+      }
+    });
+  });
+
+  html.querySelectorAll("button.dxrm-mythic-on").forEach(btn => {
+    if (!game.user.isGM) {
+      btn.disabled = true;
+      return;
+    }
+    btn.addEventListener("click", async event => {
+      event.preventDefault();
+      event.stopPropagation();
+      const actor = await fromUuid(btn.dataset.actorUuid);
+      const combat = mythicButtonCombat(btn, actor);
+      if (!actor || !combat) {
+        ui.notifications.warn(t("Notify.NoCombat"));
+        return;
+      }
+      btn.disabled = true;
+      if (await markMythicActive(actor, combat)) ui.notifications.info(t("Notify.MythicActive", { name: displayName(actor) }));
+    });
+  });
+
   html.querySelectorAll("button.dxrm-resist-use").forEach(btn => {
     if (!game.user.isGM) {
       btn.disabled = true;
@@ -1563,6 +2862,17 @@ Hooks.on("renderChatMessageHTML", (message, html) => {
     });
   });
 });
+
+/**
+ * The combat a death card's "Mythic trait used" button belongs to (the one the creature dropped in), while it
+ * still runs with the creature in it; otherwise null, so a card from an earlier combat can't switch on mythic
+ * actions in a later one.
+ */
+function mythicButtonCombat(btn, actor) {
+  const combat = btn?.dataset?.combatId ? game.combats?.get(btn.dataset.combatId) ?? null : null;
+  if (!combat?.started || !actor?.uuid) return null;
+  return combat.combatants.some(cb => cb.actor?.uuid === actor.uuid) ? combat : null;
+}
 
 /** Re-render a card so its labels show the current points. */
 function rerenderFor(message) {
@@ -1589,6 +2899,12 @@ Hooks.on("updateActor", (actor, changes) => {
 Hooks.on("updateToken", (tokenDoc, changes) => {
   if (!game.user.isGM || !changes.delta?.system?.resources || !tokenDoc.actor) return;
   refreshCardsFor(tokenDoc.actor.uuid);
+});
+
+// Recharge rolls and uses change items, not the actor.
+Hooks.on("updateItem", item => {
+  if (!game.user.isGM || !item?.actor) return;
+  if (rechargeInfo(item)) refreshCardsFor(item.actor.uuid);
 });
 
 Hooks.on("updateCombat", (combat, changes) => {
