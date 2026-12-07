@@ -704,8 +704,12 @@ async function migrateDeathList() {
     const removedCount = before - data.features.length;
 
     // A death entry with this name covers the old one, unless only "exact" covers a "contains" keyword.
-    const covered = (id, entry) => data.features.some(f => f?.id === id
-      || (f?.kind === "death" && normalizeName(f?.name) === normalizeName(entry.name)
+    // For a bundled default (bundled = true) only its id and the GM's own entries count, like in mergeDefaults:
+    // the other edition's same-named default (Searing Vengeance 2014 / 2024) doesn't cover it.
+    const defaultIds = new Set(defaults.features.map(f => f?.id).filter(Boolean));
+    const covered = (id, entry, bundled = false) => data.features.some(f => f?.id === id
+      || (f?.kind === "death" && !(bundled && defaultIds.has(f?.id))
+        && normalizeName(f?.name) === normalizeName(entry.name)
         && (f?.match === "contains" || entry.match !== "contains")));
 
     // Everything else in the old list (added from items, imported) comes over as a death trigger.
@@ -717,7 +721,7 @@ async function migrateDeathList() {
         // "Add new actions from the default list" off it never was, so bring that default entry over
         // (unless this list was offered it and the GM removed it).
         const def = defaultDeath.find(f => oldIdOf(f) === entry.id);
-        if (!def || knownDefaults.has(def.id) || covered(def.id, def)) continue;
+        if (!def || knownDefaults.has(def.id) || covered(def.id, def, true)) continue;
         data.features.push(foundry.utils.deepClone(def));
         knownDefaults.add(def.id);
         added.push(def.name);
@@ -961,10 +965,14 @@ function hitTriggers(option, melee) {
 }
 
 /** Best list entry for this item: one that names the creature first. */
-function bestEntry(entries, actor) {
+function bestEntry(entries, actor, item = null) {
   if (!entries.length) return null;
   const who = normalizeName(actor?.name);
-  return entries.find(e => (e.creatures ?? []).some(c => normalizeName(c) === who)) ?? entries[0];
+  const text = item && entries.length > 1 ? descriptionText(item) : null;
+  return entries.find(e => (e.creatures ?? []).some(c => normalizeName(c) === who))
+    // Then one whose `requires` text the description really has (the 2024 Searing Vengeance over the 2014 one).
+    ?? (text !== null ? entries.find(e => e.requires && text.includes(normalizeName(e.requires))) : null)
+    ?? entries[0];
 }
 
 /**
@@ -978,18 +986,18 @@ function kindOf(item) {
   const entries = findEntries(item?.name);
   const entriesOf = kind => entries.filter(e => e.kind === kind);
   // "hit" and "death" entries only count through their own checks below, never as a legendary / lair fallback.
-  const entry = bestEntry(entries.filter(e => !PASSIVE_KINDS.includes(e.kind)), item?.actor);
+  const entry = bestEntry(entries.filter(e => !PASSIVE_KINDS.includes(e.kind)), item?.actor, item);
 
   if (flag === "none") return { kind: null, reason: "never" };
   if (PASSIVE_KINDS.includes(flag)) {
-    return { kind: flag, reason: "flag", entry: bestEntry(entriesOf(flag), item?.actor), cost: null };
+    return { kind: flag, reason: "flag", entry: bestEntry(entriesOf(flag), item?.actor, item), cost: null };
   }
   if (KINDS.includes(flag)) return { kind: flag, reason: "flag", entry, cost: act?.cost ?? entry?.cost ?? null };
 
   // The old Death Trigger Alerts item setting: true = always a death trigger, false = never one.
   const oldDeath = oldDeathFlag(item);
   if (oldDeath === true) {
-    return { kind: "death", reason: "flag", entry: bestEntry(entriesOf("death"), item?.actor), cost: null };
+    return { kind: "death", reason: "flag", entry: bestEntry(entriesOf("death"), item?.actor, item), cost: null };
   }
 
   const villainEntry = entries.find(e => e.kind === "villain");
@@ -1001,20 +1009,20 @@ function kindOf(item) {
   // checks. A legendary or lair activation wins (the 2014 Mummy Lord's legendary Whirlwind of Sand).
   const hitEntries = entries.filter(e => e.kind === "hit" && hitEntryApplies(e, item));
   if (hitEntries.length && !act) {
-    return { kind: "hit", reason: "list", entry: bestEntry(hitEntries, item?.actor), cost: null };
+    return { kind: "hit", reason: "list", entry: bestEntry(hitEntries, item?.actor, item), cost: null };
   }
 
   // Death triggers (Undead Fortitude, Death Burst) need no activation either; checked at 0 HP.
   const deathEntries = entriesOf("death").filter(e => hitEntryApplies(e, item));
   if (deathEntries.length && !act && oldDeath !== false) {
-    return { kind: "death", reason: "list", entry: bestEntry(deathEntries, item?.actor), cost: null };
+    return { kind: "death", reason: "list", entry: bestEntry(deathEntries, item?.actor, item), cost: null };
   }
 
   // The other traits that need no activation (Regeneration, Stench, Lightning Absorption, Magic Resistance...).
   if (!act) {
     for (const kind of ["turn", "aura", "damage", "save", "spell", "bloodied"]) {
       const found = entriesOf(kind).filter(e => hitEntryApplies(e, item));
-      if (found.length) return { kind, reason: "list", entry: bestEntry(found, item?.actor), cost: null };
+      if (found.length) return { kind, reason: "list", entry: bestEntry(found, item?.actor, item), cost: null };
     }
   }
 
@@ -1902,6 +1910,20 @@ function withinRange(a, b, range) {
 /** On different sides: one has a player owner and the other doesn't. */
 const opposed = (a, b) => !!a?.hasPlayerOwner !== !!b?.hasPlayerOwner;
 
+/**
+ * On the same side: by the tokens' disposition when both have a token on the canvas (friendly with friendly,
+ * hostile with hostile; secret tokens are nobody's ally), otherwise by player ownership.
+ */
+function allied(a, b) {
+  const da = Number(tokenOf(a)?.document?.disposition);
+  const db = Number(tokenOf(b)?.document?.disposition);
+  if (Number.isFinite(da) && Number.isFinite(db)) {
+    const secret = globalThis.CONST?.TOKEN_DISPOSITIONS?.SECRET ?? -2;
+    return da === db && da !== secret;
+  }
+  return !opposed(a, b);
+}
+
 /** Other living actors around: the combatants of the actor's combat and the tokens on the canvas. */
 function otherActors(actor) {
   const seen = new Map();
@@ -2381,7 +2403,9 @@ function trackTurnDamage(actor, amount) {
 Hooks.on("dnd5e.calculateDamage", (actor, damages, options) => {
   try {
     if (!game.user.isGM || !actor?.uuid || !Array.isArray(damages) || !options || typeof options !== "object") return;
-    const types = [...new Set(damages.map(d => d?.type).filter(type => typeof type === "string" && type !== "healing" && type !== "temphp"))];
+    // Only types that do damage after resistances and immunities (an immune type is calculated as 0).
+    const types = [...new Set(damages.filter(d => Number(d?.value) > 0).map(d => d?.type)
+      .filter(type => typeof type === "string" && type !== "healing" && type !== "temphp"))];
     // One queue per options object and actor: a macro that reuses one options object for several
     // applications to the same actor gets each calculation's types back in order.
     const byActor = lastDamageTypes.get(options) ?? new Map();
@@ -2516,7 +2540,7 @@ function postDeathSaveCard(actor) {
   }
   if (setting("DeathOthers")) {
     for (const other of otherActors(actor)) {
-      if (opposed(actor, other)) continue;
+      if (!allied(actor, other)) continue;
       const options = findReminders(other).filter(r => isDeathSave(r) && deathSaveFor(r.entry, "allies")
         && withinRange(actor, other, r.entry?.rangeFt));
       if (options.length) groups.push({ actor: other, text: t("Chat.DeathSaveOthersText", { name }), options });

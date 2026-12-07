@@ -116,7 +116,9 @@ and no npm dependencies.
   and `spell` `rangeFt`; `damage` `damageTypes` or `threshold`; `save` `abilities` (empty = every save); `death`
   `trigger` (the ones in `OTHERS_DEATH_TRIGGERS` belong to another creature than the one at 0 HP; `death_save` ones are
   checked at a dnd5e death save, not at the drop, and their `whose` is `self` (default), `allies` (an ally within
-  `rangeFt`) or `both`). Mythic actions come
+  `rangeFt`: `allied`, same token disposition, or same player ownership without tokens) or `both`). When several
+  entries match one item, `bestEntry` takes one naming the creature, then one whose `requires` text the description
+  contains (2024 vs 2014 Searing Vengeance), then the first. Mythic actions come
   from the dnd5e activation `mythic`; bloodied traits also from the description (`OWN_BLOODIED`, never "the target"). `hit` entries need no activation; their optional `activation`
   (required dnd5e activation type), `requires` (text the item's description must contain) and `attack` (`melee`, the
   default, or `any`) keep same-named features of the other edition apart (2014 vs 2024 Fire Aura), and a legendary or
