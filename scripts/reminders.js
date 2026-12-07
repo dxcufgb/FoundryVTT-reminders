@@ -689,7 +689,7 @@ async function migrateDeathList() {
         // "Add new actions from the default list" off it never was, so bring that default entry over
         // (unless this list was offered it and the GM removed it).
         const def = defaultDeath.find(f => oldIdOf(f) === entry.id);
-        if (knownDefaults.has(def.id) || covered(def.id, def)) continue;
+        if (!def || knownDefaults.has(def.id) || covered(def.id, def)) continue;
         data.features.push(foundry.utils.deepClone(def));
         if (Array.isArray(data.knownDefaults)) data.knownDefaults.push(def.id);
         added.push(def.name);
