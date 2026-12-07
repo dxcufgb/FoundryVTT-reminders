@@ -24,7 +24,10 @@ and no npm dependencies.
   `rechargeOptions` / `rechargeInfo` / `rollRecharge`, `auraOptions`), damage types (`dnd5e.calculateDamage` →
   `lastDamageTypes`, `dnd5e.applyDamage` → `onDamageApplied`, `damageSince`), saves before the roll
   (`dnd5e.preRollSavingThrowV2` / `preRollSavingThrow` / `preRollAbilitySave` → `onSaveStart`), spells cast
-  (`createChatMessage` → `spellCast` / `onSpellMessage`), the shared `postGroupsCard`, distance helpers (`distanceBetween`,
+  (`createChatMessage` → `spellCast` / `onSpellMessage`), death saving throws (`dnd5e.preRollDeathSaveV2` /
+  `preRollDeathSave` → `onDeathSaveStart` → `postDeathSaveCard`), the module socket (`module.dxcufgbs-reminders`,
+  `"socket": true` in `module.json`: `emitSocket`, `onSocket` / `handleSocket`), the shared `postGroupsCard`, card
+  recipients (`gmTargets`, `whisperTargets`, `cardTargets`, `GM_ONLY_CARDS`), distance helpers (`distanceBetween`,
   `withinRange`, `otherActors`, `opposed`), card buttons and live labels (`refreshLabels`,
   `refreshCardsFor`), `useItem`, and the module API (`game.modules.get("dxcufgbs-reminders").api`).
 - `scripts/debug-recorder.js` – optional integration with Dxcufgb's Debug Recorder (`dxcufgbs-debug-recorder`, not a
@@ -68,14 +71,26 @@ and no npm dependencies.
   types (`dnd5e.calculateDamage` / `applyDamage`) and the save card (`preRoll…` hooks) fire only on the client that
   applied or rolled, so they check `game.user.isGM`; `damageSince` (types since its last turn, for Regeneration) is in
   memory on that client. The pre-roll and `calculateDamage` handlers must never return `false` (that cancels the roll or
-  damage). `onHpChange` drops a change already seen from the other hook (`lastHpChange`), and every kind has its own
+  damage). `lastDamageTypes` keeps a queue of calculations per dnd5e damage-options object and actor, consumed in
+  order by `applyDamage`. A GM that applies damage but isn't the responsible GM sends the applied types over the
+  socket (`damage`), so the responsible GM's `damageSince` has them for the turn traits. Death saves are rolled on the
+  roller's client (often a player): the responsible GM posts that card itself, any other client sends `deathSave` over
+  the socket. Socket payloads come from any client: `handleSocket` runs only where `isResponsibleGM()` is true, takes
+  the sender id the server appends (extra arguments are ignored), resolves the actor, accepts `damage` only from a GM
+  and only with known `CONFIG.DND5E.damageTypes` keys, `deathSave` only from a GM or an owner of a creature at 0 HP
+  that has death saves (rate-limited per creature), and does nothing else than record the types or post the card.
+  `onHpChange` drops a change already seen from the other hook (`lastHpChange`), and every kind has its own
   setting, checked before it posts. The legendary resistance card and villain tracking run from dnd5e roll/use hooks that fire only on
   the client that rolled or used, and are limited to GMs (`game.user.isGM`). New hooks that fire on every client must
   use `isResponsibleGM()`, or each GM posts a copy. `lairDone` (once per combat round) is in memory on that client.
-- **Who sees the cards**: `whisperTargets()` whispers every card to all GM users while `WhisperGM` is on (the
-  default). With it off the cards are public by design (the wiki says only the GM can press the buttons): players then see
-  creature names, points and the effect summaries. Keep `WhisperGM` the only switch; never post a card or flag
-  outside `whisperTargets()`. Buttons are disabled for non-GMs (`renderChatMessageHTML`, `refreshLabels`); the sound
+- **Who sees the cards**: every card is posted with `whisper: cardTargets(card)`. The cards in `GM_ONLY_CARDS` (`turn`:
+  legendary, villain and mythic actions; `lair`; `resist`: legendary resistance; `death` and `death-save`: death
+  triggers, other creatures' death triggers and the "Mythic trait?" prompt) always go to all GM users (`gmTargets()`),
+  whatever `WhisperGM` says. The other cards (`hit`, `turn-traits` with turn traits, auras and recharges, `bloodied`,
+  `damage`, `save`, `spell`) follow `WhisperGM` (`whisperTargets()`): whispered to the GMs while it is on (the
+  default), public by design while it is off (the wiki says only the GM can press the buttons), and players then see
+  creature names and the effect summaries. Never post a card outside `cardTargets()`, and keep a new card type GM-only
+  if it shows points or a creature's hidden options. Buttons are disabled for non-GMs (`renderChatMessageHTML`, `refreshLabels`); the sound
   and live label refreshes run only on GM clients.
 - **GM-only writes**: list changes, import/export/reset, `configureItem`, the context-menu entries,
   `markVillainUsed` (combat flag), `markMythicActive` (combat flag), `rollRecharge` and `useResistance` (`system.resources.legres.value`) are GM-only; the settings
@@ -99,7 +114,9 @@ and no npm dependencies.
   `save` / `spell` (`KINDS`; all but the first four are `PASSIVE_KINDS`: no activation needed, and `activation` /
   `requires` apply to them like to `hit`). Kind fields: `turn` `phase` (`start` / `end`), `stopTypes`, `hpAtMost`; `aura`
   and `spell` `rangeFt`; `damage` `damageTypes` or `threshold`; `save` `abilities` (empty = every save); `death`
-  `trigger` (the ones in `OTHERS_DEATH_TRIGGERS` belong to another creature than the one at 0 HP). Mythic actions come
+  `trigger` (the ones in `OTHERS_DEATH_TRIGGERS` belong to another creature than the one at 0 HP; `death_save` ones are
+  checked at a dnd5e death save, not at the drop, and their `whose` is `self` (default), `allies` (an ally within
+  `rangeFt`) or `both`). Mythic actions come
   from the dnd5e activation `mythic`; bloodied traits also from the description (`OWN_BLOODIED`, never "the target"). `hit` entries need no activation; their optional `activation`
   (required dnd5e activation type), `requires` (text the item's description must contain) and `attack` (`melee`, the
   default, or `any`) keep same-named features of the other edition apart (2014 vs 2024 Fire Aura), and a legendary or

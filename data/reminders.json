@@ -1,6 +1,6 @@
 {
  "version": 1,
- "matching": "An item counts as a reminder when its name matches an entry's name (or alias) and, in systems that say so (dnd5e), its activation is a legendary or lair action. Entries of kind 'hit' (traits and reactions such as Heated Body or Parry) need no activation; their optional 'activation' (dnd5e activation type the item must have) and 'requires' (text its description must contain) tell them apart from same-named features of the other edition, and 'attack' is 'melee' (default) or 'any' (ranged hits too). A legendary or lair activation always wins over a 'hit' entry. match 'exact' ignores case, apostrophe style and text in parentheses; 'contains' matches anywhere in the item's name. Entries of kind 'death' (Undead Fortitude, Death Burst, Relentless Endurance...) also need no activation; they are checked when the creature drops to 0 HP, and a legendary or lair activation wins over them too. The same goes for 'turn' (start or end of its own turn: 'phase', 'stopTypes' damage types that stop it, 'hpAtMost'), 'aura' (another creature starts its turn within 'rangeFt'), 'bloodied' (it drops to half HP or less; features whose description says what changes 'while Bloodied' count too), 'damage' ('damageTypes' it reacts to, or 'threshold' damage in one turn), 'save' ('abilities', empty for every save) and 'spell' (a creature within 'rangeFt' casts a spell). Mythic actions are found by their dnd5e activation ('mythic').",
+ "matching": "An item counts as a reminder when its name matches an entry's name (or alias) and, in systems that say so (dnd5e), its activation is a legendary or lair action. Entries of kind 'hit' (traits and reactions such as Heated Body or Parry) need no activation; their optional 'activation' (dnd5e activation type the item must have) and 'requires' (text its description must contain) tell them apart from same-named features of the other edition, and 'attack' is 'melee' (default) or 'any' (ranged hits too). A legendary or lair activation always wins over a 'hit' entry. match 'exact' ignores case, apostrophe style and text in parentheses; 'contains' matches anywhere in the item's name. Entries of kind 'death' (Undead Fortitude, Death Burst, Relentless Endurance...) also need no activation; they are checked when the creature drops to 0 HP, and a legendary or lair activation wins over them too. The same goes for 'turn' (start or end of its own turn: 'phase', 'stopTypes' damage types that stop it, 'hpAtMost'), 'aura' (another creature starts its turn within 'rangeFt'), 'bloodied' (it drops to half HP or less; features whose description says what changes 'while Bloodied' count too), 'damage' ('damageTypes' it reacts to, or 'threshold' damage in one turn), 'save' ('abilities', empty for every save) and 'spell' (a creature within 'rangeFt' casts a spell). Mythic actions are found by their dnd5e activation ('mythic'). Entries of kind 'death' with trigger 'death_save' are checked when a creature is about to roll a death saving throw (dnd5e), not when it drops to 0 HP; their 'whose' says whose death save: 'self' (default), 'allies' (an ally within 'rangeFt' of the creature that has the entry) or 'both'.",
  "kinds": {
   "legendary": "Legendary action: used right after another creature's turn, spending legendary action uses",
   "lair": "Lair action (2014): used on initiative count 20, losing ties",
@@ -3447,6 +3447,7 @@
    "action": "none",
    "limit": "once per long rest",
    "effect": "The creature regains half its HP max and can end Prone; chosen creatures within 30 ft take 2d8 + Cha radiant damage and are blinded until the end of the turn.",
+   "whose": "both",
    "match": "exact"
   },
   {
@@ -3466,6 +3467,7 @@
    "action": "none",
    "limit": "once per long rest",
    "effect": "Regain HP equal to Con mod (min 1).",
+   "whose": "both",
    "match": "exact"
   },
   {
@@ -3485,6 +3487,7 @@
    "action": "bonus action (spare the dying)",
    "limit": null,
    "effect": "Use max healing dice; cast spare the dying as a bonus action at 30 ft.",
+   "whose": "allies",
    "match": "exact"
   },
   {

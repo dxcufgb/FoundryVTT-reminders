@@ -30,6 +30,7 @@
   "bugs": "https://github.com/dxcufgb/FoundryVTT-reminders/issues",
   "readme": "https://github.com/dxcufgb/FoundryVTT-reminders#readme",
   "license": "LICENSE",
+  "socket": true,
   "esmodules": [
     "scripts/reminders.js"
   ],

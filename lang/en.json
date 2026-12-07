@@ -25,7 +25,7 @@
       },
       "ResistanceReminders": {
         "Name": "Legendary resistance reminders",
-        "Hint": "Remind the GM when a creature fails a saving throw and still has legendary resistance left, with a button to spend one."
+        "Hint": "Whisper the GM when a creature fails a saving throw and still has legendary resistance left, with a button to spend one."
       },
       "LairReminders": {
         "Name": "Lair action reminders",
@@ -37,11 +37,11 @@
       },
       "DeathReminders": {
         "Name": "Death trigger reminders",
-        "Hint": "Post a card when a creature with a death-triggered feature (Undead Fortitude, Death Burst, Relentless Endurance...) drops to 0 HP, with a button to use it. It is whispered to the GM only while Whisper to the GM only is on, like every card. Works in any system. Waits while the old Death Trigger Alerts module is still on."
+        "Hint": "Whisper the GM when a creature with a death-triggered feature (Undead Fortitude, Death Burst, Relentless Endurance...) drops to 0 HP, with a button to use it. In dnd5e, also when a creature is about to roll a death saving throw and it has a feature for that (Searing Vengeance, Durable). Death trigger cards always go to the GM only. Works in any system. Waits while the old Death Trigger Alerts module is still on."
       },
       "DeathOthers": {
         "Name": "Death triggers of other creatures",
-        "Hint": "When a creature drops to 0 HP, also remind about other creatures' death triggers: the killer's (Great Weapon Master, Dark One's Blessing), the caster of a mark on it (Hunter's Mark, Hex), a companion's owner, and creatures in range (Keeper of Souls). These include player characters' features."
+        "Hint": "When a creature drops to 0 HP, also remind about other creatures' death triggers: the killer's (Great Weapon Master, Dark One's Blessing), the caster of a mark on it (Hunter's Mark, Hex), a companion's owner, and creatures in range (Keeper of Souls). In dnd5e, also when a creature is about to roll a death saving throw: allies in range with a feature for that (Circle of Mortality, Searing Vengeance). These include player characters' features."
       },
       "MythicReminders": {
         "Name": "Mythic action reminders",
@@ -93,7 +93,7 @@
       },
       "WhisperGM": {
         "Name": "Whisper to the GM only",
-        "Hint": "Whisper every reminder card to the GM, death trigger cards included. Turn off to post them for everyone: players then see the creatures, their points and the effects (only the GM can press the buttons). Death Trigger Alerts' cards were always whispered; here this setting decides for them too."
+        "Hint": "Whisper the when-hit, turn trait (auras, recharges), bloodied, damage, saving throw and spell cards to the GM. Turn off to post those for everyone: players then see the creatures and the effects (only the GM can press the buttons). Legendary, villain, mythic and lair action cards, legendary resistance cards and death trigger cards always go to the GM only."
       },
       "DeletePrevious": {
         "Name": "Remove old reminder cards",
@@ -176,6 +176,9 @@
       "DeathText": "<strong>{name}</strong> dropped to 0 HP, remember the death trigger!",
       "OnDeath": "at 0 HP",
       "DeathOthersText": "<strong>{name}</strong> dropped to 0 HP: this creature has a death trigger for that.",
+      "DeathSaveTitle": "Death saving throw",
+      "DeathSaveText": "<strong>{name}</strong> is about to make a death saving throw.",
+      "DeathSaveOthersText": "<strong>{name}</strong> is about to make a death saving throw nearby: this creature has a feature for that.",
       "MythicTitle": "Mythic trait?",
       "MythicText": "<strong>{name}</strong> has mythic actions: its mythic trait may trigger now. Once it has, its mythic actions are added to the legendary action card.",
       "MythicOn": "Mythic trait used",
